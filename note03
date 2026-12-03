@@ -1,0 +1,65 @@
+Python functions and reusable code
+Today you’ll learn to turn repeated code into reusable functions—an essential skill for building APIs and AI-platform services.
+Study plan (3 hours): 45 min learning · 60 min coding · 60 min project work · 15 min interview practice.
+1. Learn the basics
+A function is a named block of code you can call whenever you need it.
+def greet(name):
+    return f"Hello, {name}!"
+message = greet("AI Engineer")
+print(message)
+def defines the function.
+name is a parameter.
+"AI Engineer" is the argument passed in.
+return sends a result back to the caller.
+Parameters and return values
+def add(a, b):
+    return a + b
+
+result = add(10, 5)
+print(result)  # 15
+Use return when you want the caller to receive a result. print() only displays text.
+Default arguments
+def estimate_cost(tokens, price_per_1000=0.002):
+    return (tokens / 1000) * price_per_1000
+print(estimate_cost(2000))       # Uses the default price
+print(estimate_cost(2000, 0.01)) # Uses the supplied price
+2. Code: count AI model requests
+Create a file named model_counter.py in VS Code and enter:
+def count_requests(model_requests):
+    request_counts = {}
+    for model in model_requests:
+        if model in request_counts:
+            request_counts[model] += 1
+        else:
+            request_counts[model] = 1
+    return request_counts
+def find_most_used_model(request_counts):
+    if not request_counts:
+        return None
+    return max(request_counts, key=request_counts.get)
+models = ["GPT", "Claude", "GPT", "Gemini", "GPT", "Claude"]
+counts = count_requests(models)
+most_used = find_most_used_model(counts)
+print("Request counts:", counts)
+print("Most-used model:", most_used)
+output:
+Request counts: {'GPT': 3, 'Claude': 2, 'Gemini': 1}
+Most-used model: GPT
+Notice that each function has one job: one counts requests, and the other finds the most-used model.
+3. Practice
+Try these without looking at the example first:
+1. Write calculate_average(numbers) that returns the average of a list of numbers. Return None if the list is empty.
+2. Write count_tokens(text) that returns the number of words in a string.
+3. Update count_requests() so model names are counted case-insensitively—for example, "GPT" and "gpt" should count as the same model.
+4. Interview practice
+What is the difference between a parameter and an argument?
+A parameter is the variable in the function definition; an argument is the value passed when calling the function.
+Why use return instead of print()?
+return makes the result available to other code. print() displays it but doesn’t provide it as the function’s result.
+What does a function return if there is no return statement?
+It returns None.
+Day 3 checklist
+- Explain def, parameters, arguments, and return.
+- Run day3_model_counter.py successfully.
+- Complete at least two practice tasks.
+- Save your code and commit it to GitHub.

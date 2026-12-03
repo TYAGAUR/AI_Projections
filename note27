@@ -1,0 +1,631 @@
+Kubernetes Deployment, Monitoring & Troubleshooting
+Week 4
+Infrastructure & DevOps
+3 hours
+Over the last three days, you have learned Docker, GitHub Actions, Kubernetes Deployments, Services, Ingress, storage and RBAC.
+Today, we will focus on operating an AI application reliably after deployment.
+Imagine your AI Platform Gateway is serving 500 users. Suddenly:
+•	A new deployment introduces a bug.
+•	Some Pods start crashing.
+•	API response times increase.
+•	OpenAI requests start timing out.
+•	Memory consumption increases.
+•	Users report intermittent errors.
+As an AI Platform Engineer, you need to detect, diagnose and recover from these problems.
+Today's objective: Learn Kubernetes deployment strategies, rollbacks, health checks, monitoring and production troubleshooting.
+2. Kubernetes deployment strategies
+When you update your AI Platform Gateway, you need to deploy the new version without unnecessarily interrupting users.
+Kubernetes supports several deployment strategies.
+A. Recreate strategy
+The old application Pods are terminated before the new Pods are created.
+ 
+https://garba.org/article/blog/2020/k8s-life-cycle.html?utm_source=chatgpt.com
+
+Example:
+Version 1: 3 Pods running
+        |
+        v
+Terminate old Pods
+        |
+        v
+Version 2: 3 new Pods running
+Disadvantage: There can be downtime.
+Use it when downtime is acceptable and the application cannot run two versions simultaneously.
+B. Rolling Update
+Kubernetes gradually replaces old Pods with new Pods.
+ 
+https://medium.com/%40salwan.mohamed/mastering-kubernetes-live-cluster-updates-a-complete-devops-and-platform-engineering-guide-80379eed6252?utm_source=chatgpt.com
+
+Example:
+Initial:
+V1  V1  V1
+
+Update:
+V2  V1  V1
+
+Next:
+V2  V2  V1
+
+Complete:
+V2  V2  V2
+Advantages:
+•	Gradual deployment.
+•	Reduced downtime risk.
+•	Controlled replacement of Pods.
+•	Easy rollback.
+This is the default Deployment strategy and a good starting point for your FastAPI application.
+C. Blue-Green Deployment
+Two application environments are maintained:
+•	Blue: Current production version.
+•	Green: New application version.
+ 
+https://circleci.com/blog/how-to-set-up-blue-green-deployments-with-circleci/?utm_source=chatgpt.com
+
+The process:
+1.	Blue serves users.
+2.	Green is deployed separately.
+3.	Green is tested.
+4.	Traffic switches to Green.
+5.	Blue remains available for rollback.
+D. Canary Deployment
+A small percentage of traffic is sent to the new application version first.
+ 
+https://www.linkedin.com/pulse/canary-deployment-roberto-landry-ngueagho-tiodong-rmypf/
+
+Example:
+Version	Traffic
+Stable V1	90%
+Canary V2	10%
+If the new version performs well, gradually increase its traffic.
+For an AI application, this can help evaluate:
+•	Response latency.
+•	LLM error rates.
+•	Token consumption.
+•	RAG retrieval quality.
+•	User feedback.
+Canary traffic splitting generally requires an appropriate ingress, gateway or service-mesh traffic-routing implementation. A normal Kubernetes Deployment does not automatically provide weighted traffic routing.
+Deployment strategy comparison
+Strategy	Downtime risk	Complexity
+Recreate	High	Low
+Rolling Update	Low	Low
+Blue-Green	Low with correct routing	Medium
+Canary	Low with correct routing	High
+Interview tip: Rolling updates are suitable for many standard API deployments, while blue-green and canary deployments are useful when you need controlled release and validation.
+3. Configure rolling updates
+Open your existing:
+kubernetes/deployment.yaml
+Update the Deployment specification.
+</>YAML
+
+apiVersion: apps/v1
+
+kind: Deployment
+
+metadata:
+  name: ai-platform-gateway
+
+spec:
+  replicas: 3
+
+  strategy:
+    type: RollingUpdate
+
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  minReadySeconds: 10
+
+  progressDeadlineSeconds: 600
+
+  selector:
+    matchLabels:
+      app: ai-platform-gateway
+
+  template:
+    metadata:
+      labels:
+        app: ai-platform-gateway
+
+    spec:
+      containers:
+        - name: ai-platform-api
+
+          image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0
+
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 8000
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+
+            initialDelaySeconds: 10
+            periodSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+
+            initialDelaySeconds: 20
+            periodSeconds: 20
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+Important properties:
+Property	Explanation
+maxSurge: 1	Allows one additional Pod above the desired replica count during an update
+maxUnavailable: 0	Does not intentionally reduce the available replica count during rollout
+minReadySeconds: 10	Pod must remain ready for 10 seconds before being considered available
+progressDeadlineSeconds: 600	Rollout is considered stalled if it does not progress within the configured deadline
+With three replicas and these settings, Kubernetes can temporarily run four Pods during the rollout.
+4. Kubernetes rollback
+Suppose you deploy version 2 of your AI Platform Gateway.
+After deployment, users start reporting:
+•	HTTP 500 errors.
+•	Invalid RAG responses.
+•	Slow API performance.
+You need to revert to the previous working version.
+Kubernetes maintains Deployment rollout history.
+Step 1 – View deployment history
+kubectl rollout history deployment/ai-platform-gateway
+Step 2 – Inspect a revision
+kubectl rollout history deployment/ai-platform-gateway --revision=1
+Step 3 – Roll back
+kubectl rollout undo deployment/ai-platform-gateway
+Step 4 – Verify rollout
+kubectl rollout status deployment/ai-platform-gateway
+Step 5 – Check Pods
+kubectl get pods
+You can also roll back to a specific revision:
+kubectl rollout undo deployment/ai-platform-gateway --to-revision=1
+Important production concept
+Rollback restores a previous Deployment configuration and Pod template. It does not automatically roll back database schema changes, persistent data, or external API changes.
+For safe AI platform deployments, maintain backward-compatible database migrations and versioned application images.
+5. Kubernetes health checks
+Health checks help Kubernetes understand whether your application is functioning correctly.
+There are three main probes.
+ 
+https://medium.com/%40salwan.mohamed/mastering-container-health-checks-in-kubernetes-a-deep-dive-4f0269e7b7d6
+
+A. Liveness Probe
+Checks whether your application should continue running.
+If it repeatedly fails, Kubernetes restarts the container.
+Example:
+</>YAML
+livenessProbe:
+  httpGet:
+    path: /health/live
+    port: 8000
+
+  initialDelaySeconds: 15
+  periodSeconds: 10
+
+B. Readiness Probe
+Checks whether your application is ready to receive traffic.
+If readiness fails, Kubernetes removes the Pod from the ready endpoints of its Service.
+Example:
+</>YAML
+readinessProbe:
+  httpGet:
+    path: /health/ready
+    port: 8000
+
+  initialDelaySeconds: 10
+  periodSeconds: 5
+
+C. Startup Probe
+Useful when your application takes a long time to initialize.
+It prevents liveness and readiness checks from running prematurely while startup is still in progress.
+Example:
+</>YAML
+startupProbe:
+  httpGet:
+    path: /health/live
+    port: 8000
+
+  failureThreshold: 30
+  periodSeconds: 10
+
+Understand the difference
+Probe	Question it answers
+Startup	Has the application finished starting?
+Liveness	Should Kubernetes restart it?
+Readiness	Can it receive traffic?
+For your AI Platform Gateway, create two simple health endpoints.
+Open main.py and add these routes if they do not already exist:
+</>YAML
+
+from fastapi import FastAPI
+
+app = FastAPI(
+    title="AI Platform Gateway"
+)
+
+
+@app.get("/health/live")
+def liveness():
+    return {
+        "status": "alive"
+    }
+
+
+@app.get("/health/ready")
+def readiness():
+    return {
+        "status": "ready"
+    }
+
+If your existing main.py already defines app = FastAPI(...), do not create a second app. Add only the two route functions to the existing application.
+Production improvement: Your readiness check should verify essential dependencies such as PostgreSQL when the application requires it to serve requests. Avoid making the liveness check depend on OpenAI availability: an external provider outage should not cause Kubernetes to restart every API replica.
+6. Monitoring with Prometheus and Grafana
+A production AI platform needs monitoring.
+You should be able to answer questions such as:
+•	How many API requests are coming in?
+•	What is the average response time?
+•	How many requests are failing?
+•	How much CPU and memory are Pods consuming?
+•	How many OpenAI requests are timing out?
+•	How many tokens are being consumed?
+•	Is RAG retrieval becoming slower?
+Two important tools are Prometheus and Grafana.
+Fichier:Prometheus software logo.svg - Wikisource
+Prometheus
+Collects and stores time-series metrics from applications and infrastructure.
+Official website
+File:Grafana logo.svg - Wikimedia Commons
+Grafana
+Creates dashboards and visualizes metrics from Prometheus and other data sources.
+Official website
+How monitoring works
+ 
+https://elatov.github.io/2020/01/alerting-with-prometheus-on-kubernetes/?utm_source=chatgpt.com
+
+1.	Your FastAPI application exposes metrics.
+2.	Prometheus collects those metrics.
+3.	Grafana queries Prometheus.
+4.	Grafana displays dashboards and alerts.
+What should you monitor?
+For your AI Platform Gateway:
+Metric	Why it matters
+Request count	Understand traffic
+Request latency	Measure response speed
+HTTP error rate	Detect failures
+CPU utilization	Detect CPU bottlenecks
+Memory utilization	Detect memory pressure
+LLM request count	Track provider usage
+Token consumption	Monitor AI cost
+Embedding latency	Measure indexing performance
+Retrieval latency	Measure RAG search performance
+Understand the three pillars of observability
+Metrics
+Numeric measurements over time, such as request latency, CPU usage and error rate.
+Logs
+Individual event records, such as an API request failing or an LLM provider timing out.
+Traces
+Follow one request across multiple services, such as API → retrieval → embedding service → LLM provider.
+Together, these help answer not only what failed, but also why it failed.
+7. Add Prometheus metrics to FastAPI
+Let's add application-level metrics to your existing project.
+Step 1 – Install the package
+In your VS Code terminal:
+python -m pip install prometheus-fastapi-instrumentator
+Add this dependency to requirements.txt:
+prometheus-fastapi-instrumentator
+Step 2 – Update main.py
+Do not replace your existing main.py. Add the following import:
+</>Python
+from prometheus_fastapi_instrumentator import Instrumentator
+
+After your existing app = FastAPI(...) declaration, add:
+</>Python
+Instrumentator().instrument(app).expose(
+    app,
+    endpoint="/metrics"
+)
+
+For example, the relevant part of your existing application should look like:
+</>Python
+
+from fastapi import FastAPI
+from prometheus_fastapi_instrumentator import Instrumentator
+
+app = FastAPI(
+    title="AI Platform Gateway",
+    description="Enterprise AI Platform API",
+    version="1.0.0"
+)
+
+Instrumentator().instrument(app).expose(
+    app,
+    endpoint="/metrics"
+)
+
+This is an illustrative excerpt. Keep your existing routers, database lifespan, authentication and other configuration in the actual application.
+Step 3 – Test locally
+Start FastAPI:
+uvicorn main:app --reload
+Open:
+View FastAPI Prometheus metrics
+You should see metrics in Prometheus text format.
+Some metrics include:
+•	HTTP request count.
+•	HTTP request duration.
+•	Requests by method and status code.
+Do not expose /metrics publicly without access controls. In production, restrict monitoring endpoints to your monitoring network or use an authenticated metrics architecture.
+Step 4 – Configure Prometheus scraping
+Create:
+monitoring/prometheus.yml
+</>YAML
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: "ai-platform-gateway"
+
+    metrics_path: /metrics
+
+    static_configs:
+      - targets:
+          - "ai-platform-service:80"
+
+This is a basic scrape configuration for a Prometheus instance running in the same Kubernetes network, where the Service name resolves correctly.
+In Kubernetes, you would generally configure service discovery or use a Prometheus Operator ServiceMonitor rather than manually maintaining static Pod addresses.
+Step 5 – Understand Grafana dashboards
+In Grafana, connect Prometheus as a data source and create dashboards for:
+•	Requests per second.
+•	API latency.
+•	HTTP 4xx and 5xx errors.
+•	CPU and memory by Pod.
+•	LLM request failures.
+•	Token usage and estimated cost.
+For deeper AI observability, add distributed tracing with OpenTelemetry and application-level metrics for retrieval, generation and provider calls.
+8. Troubleshoot common Kubernetes failures
+This is one of the most important practical skills for platform engineering interviews.
+A. CrashLoopBackOff
+Application repeatedly crashing
+Meaning: Kubernetes starts the container, but the process repeatedly exits or crashes.
+Common causes:
+•	Missing environment variables.
+•	Database connection failures during startup.
+•	Invalid application configuration.
+•	Python import errors.
+•	Application exceptions.
+Check:
+kubectl get pods
+Inspect the Pod:
+kubectl describe pod POD_NAME
+Read the current logs:
+kubectl logs POD_NAME
+Read the previous crashed container's logs:
+kubectl logs POD_NAME --previous
+The --previous option is especially useful when the container has restarted.
+B. ImagePullBackOff
+Docker image cannot be downloaded
+Meaning: Kubernetes cannot pull the image from the registry.
+Common causes:
+•	Incorrect Docker Hub username.
+•	Wrong image name or tag.
+•	Private repository without image-pull credentials.
+•	Registry authentication failure.
+Check:
+kubectl describe pod POD_NAME
+If the image is private, create an image-pull Secret:
+kubectl create secret docker-registry dockerhub-secret `
+  --docker-server=https://index.docker.io/v1/ `
+  --docker-username=YOUR_DOCKERHUB_USERNAME `
+  --docker-password=YOUR_DOCKERHUB_TOKEN `
+  -n ai-platform-dev
+Reference it in the Pod specification:
+</>YAML
+spec:
+  imagePullSecrets:
+    - name: dockerhub-secret
+
+  containers:
+    - name: ai-platform-api
+      image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0
+
+Use a token with only the permissions required to pull images. Do not commit the generated Secret or its credentials.
+C. Pending Pods
+Pod cannot be scheduled
+Common causes:
+•	Insufficient CPU.
+•	Insufficient memory.
+•	PVC not bound.
+•	Node unavailable.
+•	Node taints or scheduling constraints.
+Check:
+kubectl describe pod POD_NAME
+Look at the Events section for messages such as:
+Insufficient cpu
+or:
+pod has unbound immediate PersistentVolumeClaims
+D. OOMKilled
+Meaning: The container was terminated because it exceeded its memory limit.
+For your AI platform, this may happen when:
+•	A large PDF is loaded into memory.
+•	Too many embedding requests run concurrently.
+•	Document chunks are too large.
+•	Multiple requests create large LLM contexts.
+Check:
+kubectl describe pod POD_NAME
+Possible solutions:
+•	Tune memory requests and limits.
+•	Reduce document processing batch size.
+•	Limit concurrent jobs.
+•	Stream large files.
+•	Move heavy processing into separate workers.
+E. Service not routing traffic
+Possible causes:
+•	Service selector doesn't match Pod labels.
+•	Container port is incorrect.
+•	Pods are not Ready.
+•	Application is listening only on 127.0.0.1 instead of 0.0.0.0.
+Check:
+kubectl get services
+Check Service endpoints:
+kubectl get endpointslices
+Inspect the Service:
+kubectl describe service ai-platform-service
+Troubleshooting cheat sheet
+Problem	First command to run
+Pod crashing	kubectl logs POD_NAME --previous
+Image pull failure	kubectl describe pod POD_NAME
+Pod pending	kubectl describe pod POD_NAME
+Memory problem	kubectl describe pod POD_NAME
+Service issue	kubectl get endpointslices
+Deployment not updating	kubectl rollout status deployment/ai-platform-gateway
+High CPU or memory	kubectl top pods
+9. Monitor AI-specific performance
+Traditional infrastructure monitoring is not sufficient for an AI platform.
+Suppose your FastAPI endpoint takes 12 seconds to respond.
+You need to understand where those 12 seconds are spent.
+Example:
+Example AI request latency breakdown
+12.0 seconds
+Illustrative request, not measured project data
+Authentication and API processing			0.5s
+Vector retrieval					0.5s
+LLM generation					10s
+Response formatting					1s
+
+This helps you determine whether the bottleneck is:
+•	Application processing.
+•	Vector database search.
+•	Embedding generation.
+•	LLM provider response.
+•	Database queries.
+Suggested AI platform metrics
+Metric	Example
+llm_requests_total	Number of LLM requests
+llm_request_duration_seconds	LLM response duration
+llm_tokens_total	Input and output tokens
+llm_errors_total	Provider failures
+rag_retrieval_duration_seconds	Vector search latency
+rag_chunks_retrieved	Retrieved chunks per query
+document_processing_duration_seconds	Document ingestion duration
+Use labels such as provider, model and endpoint carefully. Avoid putting user IDs, request IDs or document IDs into metric labels because high-cardinality metrics can overload Prometheus. Put request-specific identifiers in logs or traces instead.
+Example monitoring alerts
+A production monitoring system could trigger alerts when:
+•	HTTP 5xx rate exceeds a threshold.
+•	API p95 latency rises above its service objective.
+•	Pods repeatedly restart.
+•	Memory utilization approaches its limit.
+•	OpenAI errors increase.
+•	Document processing queue depth grows continuously.
+An important interview distinction:
+Infrastructure health and AI quality are different. A service can have healthy Pods and low HTTP error rates while producing poor RAG answers. Monitor retrieval relevance, groundedness and answer quality separately.
+10. Day 27 operational workflow
+Imagine your new AI Platform Gateway release causes an increase in API failures.
+A sensible troubleshooting process is:
+1. Detect the issue
+Grafana alert: HTTP 5xx increased
+2. Inspect Kubernetes
+kubectl get pods and kubectl get events
+3. Inspect logs and traces
+Find the failing API or external dependency
+4. Identify root cause
+Application bug, memory pressure or provider outage
+5. Recover and verify
+Rollback if necessary, then verify service health
+This is the kind of practical problem-solving approach interviewers expect from someone targeting an AI Platform role.
+11. Interview preparation
+Practice these questions. Try answering them aloud as if you are in a technical interview.
+Q1. What is a rolling deployment?
+A rolling deployment gradually replaces old application Pods with new Pods while maintaining application availability.
+Q2. What is the difference between Blue-Green and Canary deployment?
+Blue-Green maintains two environments and switches traffic between them. Canary gradually sends a small percentage of traffic to the new version before expanding the rollout.
+Q3. What is a Kubernetes rollback?
+It restores a previous Deployment revision when a new rollout introduces problems.
+Q4. What is the difference between readiness and liveness probes?
+Readiness determines whether a Pod should receive traffic. Liveness determines whether Kubernetes should restart the container.
+Q5. What is Prometheus?
+Prometheus is a monitoring system that collects and stores time-series metrics.
+Q6. What is Grafana?
+Grafana visualizes metrics and other observability data through dashboards and alerts.
+Q7. What is CrashLoopBackOff?
+It is a Kubernetes status indicating that a container repeatedly crashes and Kubernetes is delaying restart attempts.
+Q8. How would you troubleshoot ImagePullBackOff?
+I would inspect the Pod events, verify the image name and tag, check registry accessibility and credentials, and validate image-pull Secrets.
+Q9. What is the difference between logs, metrics and traces?
+•	Logs record individual events.
+•	Metrics measure system behavior numerically over time.
+•	Traces show how a request travels across different services.
+Q10. How would you monitor an enterprise RAG application?
+I would monitor API latency, HTTP errors, vector retrieval latency, embedding performance, LLM response time, token usage, provider errors, document ingestion queues and RAG evaluation metrics.
+12. Day 27 practical assignment
+Day 27 completion
+0/10
+Understand Recreate, Rolling, Blue-Green and Canary deployments
+Configure rolling update settings in deployment.yaml
+Practice rollout history and rollback commands
+Create separate startup, readiness and liveness probes
+Add prometheus-fastapi-instrumentator to the project
+Expose and inspect the /metrics endpoint locally
+Understand Prometheus scraping and Grafana dashboards
+Practice CrashLoopBackOff troubleshooting
+Practice ImagePullBackOff troubleshooting
+Explain AI platform monitoring metrics
+13. Day 27 assessment
+Answer these without referring to the lesson.
+1.	Explain rolling updates and why maxUnavailable: 0 is useful.
+2.	What is the difference between Blue-Green and Canary deployment?
+3.	How do you roll back a failed Kubernetes Deployment?
+4.	Why do we need readiness, liveness and startup probes?
+5.	What is the purpose of Prometheus?
+6.	How does Grafana use Prometheus?
+7.	How would you troubleshoot a Pod in CrashLoopBackOff?
+8.	What causes ImagePullBackOff?
+9.	How would you investigate an AI API with high response latency?
+10.	Why is monitoring token usage important in an enterprise AI platform?
+Scenario-based interview challenge
+Your AI Platform Gateway is running three Kubernetes replicas.
+After deploying a new version:
+•	Two Pods are healthy.
+•	One Pod is in CrashLoopBackOff.
+•	API p95 latency increases from 2 seconds to 9 seconds.
+•	OpenAI API errors increase.
+•	CPU utilization remains normal.
+How would you investigate and recover the application?
+A strong answer should cover:
+1.	Check rollout status and Pod events.
+2.	Inspect the failed Pod's current and previous logs.
+3.	Compare the new release with the previous version.
+4.	Inspect LLM provider errors and timeout metrics.
+5.	Check whether retries or concurrency are increasing latency.
+6.	Roll back if the release is responsible.
+7.	Verify readiness, API latency and error rates after recovery.
+14. Week 4 completion – Days 22 to 27
+You have now covered the core infrastructure topics for an AI Platform Engineer.
+Day	Topic	Key skills
+22	Docker	Containerization, Docker Compose
+23	CI/CD	GitHub Actions, automated testing
+24	Docker Registry	Docker Hub, image publishing
+25	Kubernetes	Pods, Deployments, Services, HPA
+26	Advanced Kubernetes	Ingress, storage, RBAC
+27	Operations	Monitoring, rollback, troubleshooting
+Day 28 preview – Week 4 Infrastructure Assessment
+Tomorrow will be a practical assessment covering:
+•	Docker and Docker Compose.
+•	GitHub Actions CI/CD.
+•	Docker image publishing.
+•	Kubernetes architecture and deployment.
+•	Rolling updates and rollback.
+•	Prometheus and Grafana.
+•	Troubleshooting production failures.
+•	AI platform infrastructure design.
+You will also work through a production scenario: Design and operate an AI Platform Gateway serving 10,000 users with multiple API replicas, background document processing, RAG retrieval and LLM integration.
+My recommendation: Be able to explain and troubleshoot these infrastructure concepts, rather than simply memorizing YAML files. That distinction matters in an AI Platform Engineer interview.

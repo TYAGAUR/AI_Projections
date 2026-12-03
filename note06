@@ -1,0 +1,291 @@
+Python Exception Handling, Debugging, and Logging
+Today you'll learn how to make Python applications more reliable by handling errors, identifying bugs, and recording application activity.
+These skills are particularly important when building AI APIs, LLM integrations, document-processing systems, and production AI platforms.
+Today's learning objectives
+•	Understand Python exceptions.
+•	Use try, except, else, and finally.
+•	Raise custom errors using raise.
+•	Debug Python code.
+•	Implement logging in an AI application.
+•	Build a small AI service simulator.
+1. What is exception handling?
+An exception is an error that occurs while a Python program is running.
+Example:
+number = int("hello")print(number)
+Output:
+ValueError: invalid literal for int()
+The program stops because "hello" cannot be converted into an integer.
+We can prevent an unexpected crash using try and except.
+try:    
+number = int("hello")    
+print(number)
+except ValueError:    
+print("Invalid number. Please enter digits.")
+Output:
+Invalid number. Please enter digits.
+Remember:
+•	try: code that might produce an error.
+•	except: handles the error.
+•	else: executes when no exception occurs.
+•	finally: executes whether an exception occurs or not.
+2. Understand all four blocks
+try:
+    tokens = int(input("Enter token count: "))
+
+except ValueError:
+    print("Please enter a valid integer.")
+
+else:
+    print("Token count:", tokens)
+
+finally:
+    print("Program execution completed.")
+3. Common Python exceptions
+Exception	When it occurs
+ValueError	Invalid value conversion
+TypeError	Incompatible data types
+KeyError	Dictionary key doesn't exist
+IndexError	List index doesn't exist
+ZeroDivisionError	Division by zero
+FileNotFoundError	Requested file doesn't exist
+AttributeError	Object doesn't have the requested attribute
+Example:
+model = {
+    "name": "GPT",
+    "provider": "OpenAI"
+}
+
+try:
+    print(model["version"])
+
+except KeyError:
+    print("Version information is unavailable.")
+4. Understand raise
+Sometimes you need to generate an error yourself when an input is invalid.
+def calculate_cost(tokens, price):
+    if tokens < 0:
+        raise ValueError("Token count cannot be negative.")
+
+    if price < 0:
+        raise ValueError("Price cannot be negative.")
+
+    return (tokens / 1000) * price
+
+
+try:
+    result = calculate_cost(-500, 0.002)
+    print("Cost:", result)
+
+except ValueError as error:
+    print("Error:", error)
+Here, raise deliberately creates an exception.
+This is useful in AI services when validating:
+•	Token counts.
+•	API parameters.
+•	Uploaded file sizes.
+•	Model names.
+•	Configuration values.
+
+5. Debugging Python code
+Debugging means identifying and fixing errors in your program.
+Consider this example:
+models = ["GPT", "Claude", "Gemini"]
+
+for i in range(4):
+    print(models[i])
+It produces an IndexError because the list contains only three elements.
+Correct version:
+models = ["GPT", "Claude", "Gemini"]
+
+for i in range(len(models)):
+    print(models[i])
+Even simpler:
+for model in models:
+    print(model)
+Debugging in VS Code
+ 
+1.	Open your Python file.
+2.	Click beside a line number to set a breakpoint.
+3.	Select Run and Debug.
+4.	Start debugging.
+5.	Use Step Over to execute one line at a time.
+6.	Inspect variables in the Variables panel.
+A breakpoint pauses execution so you can inspect the program's state.
+6. Logging — essential for production AI applications
+print() is useful while learning, but production applications need structured logs.
+Python provides a built-in logging module.
+import logging
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+
+logging.info("AI application started")
+logging.warning("API response is taking longer than expected")
+logging.error("Model request failed")
+Common logging levels:
+Level	Purpose
+DEBUG	Detailed debugging information
+INFO	Normal application activity
+WARNING	Something unexpected
+ERROR	An operation failed
+CRITICAL	Serious application failure
+Logging exceptions
+import logging
+
+logging.basicConfig(level=logging.INFO)
+
+try:
+    tokens = int("invalid")
+
+except ValueError:
+    logging.exception("Token conversion failed")
+logging.exception() records the exception and traceback, which helps identify where the failure occurred.
+7. Mini-project — AI Model Request Service
+Now let's combine what you've learned.
+Create this project in VS Code:
+Day6_AI_Request_Service/
+│
+├── main.py
+├── ai_service.py
+└── app.log
+File 1: ai_service.py
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class AIRequestService:
+
+    def __init__(self, model_name, price_per_1000_tokens):
+        self.model_name = model_name
+        self.price_per_1000_tokens = price_per_1000_tokens
+
+    def validate_request(self, tokens):
+
+        if not isinstance(tokens, int):
+            raise TypeError("Token count must be an integer.")
+
+        if tokens <= 0:
+            raise ValueError("Token count must be greater than zero.")
+
+        if not self.model_name:
+            raise ValueError("Model name is required.")
+
+        return True
+
+    def calculate_cost(self, tokens):
+
+        self.validate_request(tokens)
+
+        cost = (
+            tokens / 1000
+        ) * self.price_per_1000_tokens
+
+        logger.info(
+            "Request processed for model %s with %s tokens",
+            self.model_name,
+            tokens
+        )
+
+        return cost
+
+    def process_request(self, tokens):
+
+        try:
+            cost = self.calculate_cost(tokens)
+
+            return {
+                "status": "success",
+                "model": self.model_name,
+                "tokens": tokens,
+                "estimated_cost": round(cost, 5)
+            }
+
+        except (TypeError, ValueError):
+            logger.exception("AI request validation failed")
+            raise
+import logging
+
+from ai_service import AIRequestService
+
+
+logging.basicConfig(
+    filename="app.log",
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+
+
+service = AIRequestService(
+    model_name="GPT",
+    price_per_1000_tokens=0.002
+)
+
+
+try:
+
+    tokens = int(input("Enter token count: "))
+
+    response = service.process_request(tokens)
+
+    print("\nAI Request Response")
+    print("-------------------")
+
+    for key, value in response.items():
+        print(f"{key}: {value}")
+
+
+except ValueError as error:
+
+    print("Validation Error:", error)
+
+except TypeError as error:
+
+    print("Type Error:", error)
+
+except Exception:
+
+    logging.exception("Unexpected application error")
+    print("An unexpected error occurred.")
+Test your project
+Input	Expected behaviour
+500	Successful request
+1000	Successful request
+0	Validation error
+-100	Validation error
+hello	Integer conversion error
+For 500 tokens, expected cost:
+0.001
+Open app.log after running the application to inspect recorded activity.
+8. AI Platform Engineer interview questions
+Q1. What is exception handling in Python?
+It is a mechanism for handling runtime errors without allowing an application to terminate unexpectedly.
+Q2. Difference between raise and except?
+•	raise generates an exception.
+•	except catches and handles an exception.
+Q3. Difference between finally and else?
+•	else executes only when the try block succeeds.
+•	finally executes whether an exception occurs or not.
+Q4. Why is logging better than print statements in production?
+Logging supports severity levels, timestamps, structured messages, and persistent records. It helps monitor and troubleshoot deployed applications.
+Q5. What is a traceback?
+A traceback shows the sequence of function calls leading to an exception, helping identify where the error occurred.
+Q6. Why should you avoid catching every exception with a generic except Exception?
+It can hide specific errors and make debugging difficult. Prefer catching expected exception types and use a generic handler only at appropriate application boundaries.
+Day 6 progress
+0/7
+Understand try, except, else, and finally.
+Practise ValueError, TypeError, and KeyError.
+Write a function using raise for invalid token counts.
+Use the VS Code debugger with a breakpoint.
+Implement logging in the AI Request Service.
+Test all five input scenarios.
+Explain the six interview questions without notes.
+10. Your practical assessment
+Before moving to Day 7, answer these three questions:
+1.	What is the difference between raise and except?
+2.	Why should an AI API validate token counts before processing a request?
+3.	What is the difference between logging.error() and logging.exception()?
+Your submission: Paste your ai_service.py and main.py code here. I'll review the implementation, identify errors, and evaluate it against production-style AI engineering expectations.

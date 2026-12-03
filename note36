@@ -1,0 +1,764 @@
+Design a Scalable Enterprise AI Platform from Scratch
+System Design – Week 6
+Day 36 of 45
+3 hours
+Today we move from learning individual technologies to designing a complete enterprise AI platform.
+Your objective is to become comfortable answering an interview question such as:
+Design a scalable enterprise AI platform that supports thousands of users, multiple LLM providers, document intelligence, RAG, background processing, authentication, monitoring and cost management.
+You will use your existing AIPlatformGateway project as the foundation.
+1. Today's learning objectives
+By the end of Day 36, you should be able to:
+1.	Gather and clarify system requirements.
+2.	Estimate traffic, storage, concurrency and infrastructure capacity.
+3.	Design a high-level architecture (HLD).
+4.	Explain control plane vs data plane.
+5.	Design multi-tenant authentication and data isolation.
+6.	Design synchronous AI request processing.
+7.	Design asynchronous document ingestion.
+8.	Explain model routing, caching, queues and vector databases.
+9.	Identify reliability, security and cost trade-offs.
+10.	Present your architecture confidently in an interview.
+2. Three-hour study schedule
+Time	Topic	Expected outcome
+0–30 min	Requirements gathering	Define what to build
+30–60 min	Capacity planning	Estimate system scale
+60–100 min	High-level architecture	Draw the complete system
+100–130 min	Multi-tenancy and data design	Design isolation
+130–155 min	Request and ingestion flows	Understand end-to-end processing
+155–180 min	Interview practice and assignment	Explain design decisions
+Part 1 – Requirements gathering (0–30 minutes)
+Before designing an architecture, understand the problem.
+Imagine an enterprise wants an AI platform for multiple departments:
+•	HR wants resume analysis.
+•	Finance wants invoice extraction.
+•	Sales wants AI-powered customer insights.
+•	Operations wants document intelligence.
+•	Developers want access to multiple LLMs through APIs.
+Instead of each department building its own AI application, the company wants one centralized AI platform.
+1.1 Define the functional requirements
+Functional requirements describe what the system must do.
+Requirement	Description
+User authentication	Register and authenticate users
+Multi-tenancy	Support multiple companies
+Model management	Configure multiple LLM providers
+Model routing	Select an appropriate model
+AI completion	Accept prompts and return responses
+Document ingestion	Upload PDF, DOCX and TXT
+RAG	Search documents and generate grounded answers
+Background processing	Process large documents asynchronously
+Usage tracking	Track tokens and request counts
+Rate limiting	Control API usage
+Admin dashboard	Manage users, models and usage
+Audit logging	Record important system activities
+1.2 Define non-functional requirements
+These describe how well the platform must operate.
+Requirement	Example target
+Availability	99.9% monthly
+API latency	P95 below 1 second for platform overhead
+Scalability	Support 500 concurrent users
+Security	Tenant-level data isolation
+Reliability	Retry transient failures
+Observability	Logs, metrics and traces
+Cost control	Token budgets and quotas
+Maintainability	Modular services
+Recovery	Database backup and restore
+These are proposed design targets, not measured performance results.
+1.3 Clarify assumptions before designing
+In a real interview, don't immediately start drawing architecture.
+Ask:
+•	How many companies will use the platform?
+•	How many users will each company have?
+•	Which LLM providers are required?
+•	Are requests synchronous or asynchronous?
+•	How many documents are uploaded daily?
+•	What is the expected document size?
+•	Do users need private knowledge bases?
+•	Are there data residency requirements?
+•	What is the acceptable response latency?
+•	What is the monthly infrastructure budget?
+Interview tip: Asking good questions is part of system design. It demonstrates that you understand business requirements, not just technology.
+Part 2 – Capacity planning (30–60 minutes)
+Now let's assume the following scale for our design.
+Illustrative platform workload
+10,000
+Registered users
+500
+Peak concurrent users
+200
+AI requests per minute
+100
+Document uploads per hour
+Assumptions for architecture exercises, not actual usage data.
+2.1 Calculate requests per second
+We have 200 AI requests per minute.
+\[ RPS = \frac{200}{60} \]
+\[ RPS = 3.33 \]
+So our average AI request rate is approximately 3.33 requests per second.
+However, average traffic is not the same as peak traffic.
+Let's assume peak traffic can be 3 times average:
+\[ Peak\ RPS = 3.33 \times 3 \]
+\[ Peak\ RPS \approx 10 \]
+We should design and load-test for approximately 10 requests per second initially, then refine based on actual traffic patterns.
+2.2 Estimate daily requests
+\[ 200 \times 60 \times 24 = 288,000 \]
+288,000 requests/day
+This assumes the average rate remains constant throughout the day.
+2.3 Estimate LLM token usage
+Assume:
+•	Average input tokens: 1,000
+•	Average output tokens: 500
+•	Daily requests: 288,000
+Input tokens:
+\[ 288,000 \times 1,000 = 288M \]
+Output tokens:
+\[ 288,000 \times 500 = 144M \]
+Total:
+\[ 288M + 144M = 432M \]
+That means approximately 432 million tokens per day under these assumptions.
+This is why AI platforms need token monitoring, quotas, model selection and cost controls.
+2.4 Estimate document ingestion
+Assume 100 documents per hour.
+\[ 100 \times 24 = 2,400 \]
+That's 2,400 documents per day.
+If each document averages 2 MB:
+\[ 2,400 \times 2MB = 4,800MB \]
+Approximately 4.8 GB of new document storage per day, before accounting for derived data, replicas, backups and retention.
+2.5 Why capacity planning matters
+A normal web application mainly handles API traffic and database operations.
+An AI platform has additional costs and bottlenecks:
+•	LLM provider rate limits.
+•	Token consumption.
+•	Embedding generation.
+•	Vector database search.
+•	PDF extraction.
+•	Background processing.
+•	Long-running model requests.
+Interview question: Why can't we simply increase the number of FastAPI replicas to solve every performance problem?
+Answer: Because the bottleneck may be the LLM provider, database connection pool, vector database, queue or embedding API. Increasing API replicas can actually increase pressure on these dependencies.
+Part 3 – High-Level Architecture (60–100 minutes)
+This is the most important part of today's lesson.
+3.1 Complete enterprise AI architecture
+Study this architecture carefully. It combines the technologies you have learned over the previous 35 days.
+Enterprise AI Platform – HLD
+Clients
+Web application · Mobile · Enterprise systems · API consumers
+Edge & API Entry Layer
+DNS · WAF · Load Balancer · API Gateway · TLS
+FastAPI Platform Services
+Authentication & RBAC
+Tenant Management
+Request Management
+Usage & Billing
+Model Management
+Document Management
+AI Orchestration Layer
+Model Router
+Prompt Management
+LLM Service
+RAG Service
+Caching
+Rate Limiting
+LLM Providers
+OpenAI · Anthropic · Azure OpenAI
+RAG Infrastructure
+Embeddings · Retrieval · Vector DB
+Data & Processing Layer
+PostgreSQL
+Users · Tenants · Requests
+Redis
+Cache · Rate limits
+Celery + Queue
+Background jobs
+Object Storage
+PDF · DOCX · TXT
+Vector Database
+Embeddings · Chunks
+Observability
+Logs · Metrics · Traces
+This architecture is a logical design. In production, components can be deployed as separate services or grouped into modular services depending on scale and operational needs.
+3.2 Understand each layer
+Layer	Responsibility	Technology
+Client	Send AI requests	React, mobile, REST
+Edge	Traffic entry and protection	WAF, Load Balancer
+API	Business logic	FastAPI
+Auth	Identity and permissions	JWT, RBAC
+Orchestration	AI workflow	Python services
+Model routing	Choose LLM	Custom router
+Cache	Reduce repeated work	Redis
+Database	Durable records	PostgreSQL
+Queue	Async processing	Celery, Redis/RabbitMQ
+Storage	Original documents	S3, Azure Blob, GCS
+Vector search	Semantic retrieval	pgvector, Qdrant, Pinecone
+Monitoring	Platform health	Prometheus, Grafana, OpenTelemetry
+3.3 Control plane vs data plane
+This is a particularly important AI Platform interview concept.
+Control plane manages the platform.
+Examples:
+•	Registering tenants.
+•	Creating API keys.
+•	Configuring available models.
+•	Setting model permissions.
+•	Setting usage quotas.
+•	Managing billing policies.
+•	Configuring prompt versions.
+Data plane processes actual AI requests.
+Examples:
+•	Receiving prompts.
+•	Applying authentication and quotas.
+•	Selecting an LLM.
+•	Retrieving documents.
+•	Calling the model.
+•	Returning responses.
+•	Recording token usage.
+Control Plane
+Configure and govern the AI platform
+Data Plane
+Execute and serve AI workloads
+The control plane defines policies; the data plane enforces them during request processing.
+Interview answer:
+"The control plane manages configuration, tenant policies, model access and quotas. The data plane handles live AI traffic, model routing, RAG retrieval and response generation. Separating them allows configuration and governance to evolve independently from high-volume request processing."
+Part 4 – Multi-tenancy and database design (100–130 minutes)
+Now imagine three companies use the same AI platform.
+•	Company A: HR recruitment.
+•	Company B: Financial services.
+•	Company C: Logistics.
+Company A must never retrieve Company B's documents.
+This is called tenant isolation.
+4.1 What is a tenant?
+A tenant represents an organization or customer using your platform.
+A simplified structure:
+AI Platform
+│
+├── Tenant A
+│   ├── Admin
+│   ├── HR Users
+│   └── Documents
+│
+├── Tenant B
+│   ├── Admin
+│   ├── Finance Users
+│   └── Documents
+│
+└── Tenant C
+    ├── Admin
+    ├── Operations Users
+    └── Documents
+4.2 Multi-tenant architecture strategies
+Strategy	How it works	Trade-off
+Shared database	Same tables with tenant_id	Lower cost, strict filtering required
+Separate schema	Separate schema per tenant	Better logical separation
+Separate database	Database per tenant	Stronger isolation, higher operations cost
+For our initial platform, use a shared PostgreSQL database with a tenant_id column, enforced tenant authorization and database-level protections where appropriate.
+For highly regulated enterprise customers, separate databases or dedicated environments may be necessary.
+4.3 Database design
+Let's design the primary tables.
+Simplified relational data model
+tenants
+id (PK) · name · status · created_at
+users
+id (PK) · tenant_id (FK) · email · role
+api_keys
+id · tenant_id · key_hash · status
+ai_requests
+id · tenant_id · user_id · model · tokens
+documents
+id · tenant_id · filename · storage_key
+jobs
+id · tenant_id · document_id · status
+usage_records
+id · tenant_id · tokens · cost
+4.4 Example SQL schema
+Study this simplified schema. It is an architecture exercise; we will not replace your existing database tables today.
+</>SQL
+CREATE TABLE tenants (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    status VARCHAR(30) DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE tenant_users (
+    id SERIAL PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(150) NOT NULL,
+    role VARCHAR(30) NOT NULL DEFAULT 'user',
+    UNIQUE (tenant_id, email)
+);
+
+CREATE TABLE documents (
+    id UUID PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    filename VARCHAR(255) NOT NULL,
+    storage_key VARCHAR(500) NOT NULL,
+    status VARCHAR(30) NOT NULL DEFAULT 'uploaded',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE ai_requests (
+    id UUID PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    user_id INTEGER REFERENCES tenant_users(id),
+    model VARCHAR(100) NOT NULL,
+    status VARCHAR(30) NOT NULL,
+    input_tokens INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+
+Important design points:
+•	Every tenant-owned record carries a tenant identifier.
+•	Use composite indexes such as (tenant_id, created_at).
+•	Verify tenant ownership on every object access.
+•	Never trust a tenant ID supplied by the request body.
+•	Derive tenant identity from authenticated credentials.
+•	Consider PostgreSQL Row-Level Security (RLS) as an additional safeguard.
+4.5 Vector database tenant isolation
+Your Day 19–21 implementation already filters document retrieval by user ID.
+For a multi-tenant enterprise platform, we need to move beyond user-level isolation.
+Example Chroma metadata:
+</>Python
+metadata = {
+    "tenant_id": str(tenant_id),
+    "user_id": str(user_id),
+    "document_id": str(document_id),
+    "filename": filename,
+    "chunk_index": chunk_index
+}
+
+
+Retrieval must enforce the tenant scope:
+</>Python
+results = document_collection.query(
+    query_embeddings=[query_embedding],
+    n_results=top_k,
+    where={
+        "tenant_id": str(tenant_id)
+    }
+)
+
+In a production system, validate the user's access to each document before retrieval, and enforce tenant isolation through the vector database's supported security and filtering mechanisms.
+Critical point: Filtering in the vector database is necessary, but it is not a substitute for authorization checks in your application.
+Part 5 – AI request processing and document ingestion (130–155 minutes)
+Our platform has two major processing flows.
+5.1 Synchronous AI request flow
+Example: A user asks the AI platform a question.
+Synchronous request flow
+1.	Client sends POST /requests
+Prompt, requested model and request options
+2.	API Gateway validates request
+Authentication, tenant context and rate limits
+3.	Model Router selects provider
+Policy, task type, cost, capability and availability
+4.	AI Orchestration Service
+Prompt construction, optional RAG, provider call
+5.	LLM Provider returns output
+Response and token usage
+6.	Persist usage and request metadata
+PostgreSQL and observability systems
+7.	Return response to client
+Answer, model, request ID and usage
+Example API contract
+POST /v1/ai/completions
+Request:
+</>JSON
+{
+  "model": "fast",
+  "prompt": "Explain microservices architecture",
+  "max_output_tokens": 500
+}
+
+Response:
+</>JSON
+{
+  "request_id": "req_12345",
+  "status": "completed",
+  "model": "gpt-model",
+  "answer": "Microservices architecture is...",
+  "usage": {
+    "input_tokens": 120,
+    "output_tokens": 250,
+    "total_tokens": 370
+  }
+}
+
+
+The model name shown in the response is illustrative. Your actual model router should return the real selected model.
+5.2 Model routing
+Why do we need a model router?
+Imagine a user requests a simple text classification task.
+A high-cost reasoning model may be unnecessary.
+The model router could use a policy like this:
+Request type	Model selection
+Simple classification	Fast, low-cost model
+Summarization	General-purpose model
+Complex reasoning	Higher-capability model
+Embedding generation	Embedding model
+Sensitive workload	Approved provider only
+A simplified routing example:
+</>Python
+MODEL_REGISTRY = {
+    "fast": {
+        "provider": "openai",
+        "model": "configured-fast-model"
+    },
+    "quality": {
+        "provider": "openai",
+        "model": "configured-quality-model"
+    }
+}
+
+
+def select_model(model_alias: str):
+    model_config = MODEL_REGISTRY.get(model_alias)
+
+    if model_config is None:
+        raise ValueError("Unsupported model alias")
+
+    return model_config
+
+
+This is a simplified demonstration. In production, load approved model configurations from a controlled registry and support multiple providers, permissions, fallback policies and model health.
+5.3 Asynchronous document ingestion flow
+Uploading and indexing a large PDF should not hold an HTTP request open until processing finishes.
+Instead:
+Document ingestion pipeline
+1.	Upload document
+POST /v1/documents
+2.	Validate and store file
+Object storage such as S3 or Azure Blob
+3.	Create job record
+PostgreSQL: queued
+4.	Publish background task
+Celery broker using Redis or RabbitMQ
+5.	Worker extracts and chunks text
+PDF, DOCX or TXT processing
+6.	Generate embeddings
+Embedding API in controlled batches
+7.	Index vector chunks
+Shared vector database with tenant metadata
+8.	Update job status
+PostgreSQL: completed or failed
+Example job payload
+The queue should carry a reference to the file, not the full document.
+</>JSON
+{
+  "job_id": "job_98765",
+  "tenant_id": 101,
+  "document_id": "doc_12345",
+  "storage_key": "tenant-101/documents/policy.pdf",
+  "operation": "document_ingestion"
+}
+
+This approach keeps queue messages small and allows workers to access files independently.
+5.4 Why use a queue?
+Consider 100 documents uploaded at the same time.
+Without a queue:
+•	API processes all uploads directly.
+•	Requests remain open.
+•	Workers compete for memory.
+•	Timeouts become more likely.
+With a queue:
+•	API quickly accepts the upload.
+•	Job is stored and queued.
+•	Workers process jobs at controlled concurrency.
+•	Failed jobs can be retried.
+•	API and workers scale independently.
+Production consideration: A database transaction and queue publish are not automatically atomic. A transactional outbox pattern can prevent committed jobs from being lost when publishing to the broker fails.
+Part 6 – Reliability, scaling and cost trade-offs
+A good system design interview answer explains not only what you build, but why.
+6.1 Scaling strategy
+Component	Scaling approach
+FastAPI	Horizontal replicas
+PostgreSQL	Connection pooling, read replicas, query optimization
+Redis	Memory and throughput planning, managed deployment
+Celery workers	Scale based on queue depth and job wait time
+Vector DB	Index partitioning, capacity and query tuning
+Object storage	Managed scalable storage
+LLM provider	Quota-aware routing and concurrency controls
+Remember: more API replicas do not automatically mean more LLM throughput. Provider quotas still apply.
+6.2 Reliability patterns
+You have already studied most of these in Days 29–35.
+Pattern	Problem it addresses
+Timeout	Requests taking too long
+Retry with backoff	Temporary provider failures
+Circuit breaker	Repeated calls to failing provider
+Bulkhead	Prevent one workload exhausting all resources
+Rate limiting	Excessive user or tenant requests
+Caching	Repeated expensive requests
+Idempotency	Duplicate operations
+Queue	Long-running background work
+Health checks	Unhealthy service detection
+Example: Provider failure
+Suppose your primary LLM provider returns HTTP 429.
+A reliable platform should:
+1.	Detect the rate limit response.
+2.	Respect Retry-After when provided.
+3.	Apply bounded exponential backoff with jitter.
+4.	Check whether the circuit breaker is open.
+5.	Consider a permitted fallback provider if policy allows.
+6.	Return a controlled error if no safe alternative exists.
+7.	Record the failure and token usage where available.
+Do not retry indefinitely. Also, do not send confidential tenant data to an alternative provider unless that provider is approved for the workload.
+6.3 Cost management
+AI platform cost is not just server cost.
+Major cost areas:
+•	Input and output LLM tokens.
+•	Embedding generation.
+•	Vector database storage and queries.
+•	PostgreSQL.
+•	Redis.
+•	Background workers.
+•	Object storage.
+•	Observability and network traffic.
+Important controls:
+•	Per-tenant token quotas.
+•	Model routing by task complexity.
+•	Maximum input and output token limits.
+•	Cache repeated requests when safe.
+•	Batch embedding requests.
+•	Monitor unused or abandoned documents.
+•	Apply retention policies.
+•	Alert on unusual usage.
+Cost calculation exercise
+Assume:
+•	100,000 requests per day.
+•	1,000 input tokens per request.
+•	500 output tokens per request.
+Daily token usage:
+\[ Input = 100M \]
+\[ Output = 50M \]
+If input price is \(P_i\) per million tokens and output price is \(P_o\) per million tokens:
+\[ Daily\ Cost = 100P_i + 50P_o \]
+This formula deliberately leaves prices as variables because actual provider prices differ by model and can change.
+Part 7 – Low-Level Design (LLD)
+Now let's translate the architecture into a practical codebase structure.
+You already have much of this in AIPlatformGateway. The goal is to understand how components should be organized as the platform grows.
+AIPlatformGateway/
+│
+├── api/
+│   ├── auth.py
+│   ├── tenants.py
+│   ├── users.py
+│   ├── requests.py
+│   ├── documents.py
+│   ├── jobs.py
+│   ├── models.py
+│   └── admin.py
+│
+├── config/
+│   ├── database.py
+│   ├── redis_config.py
+│   ├── llm_config.py
+│   ├── vector_config.py
+│   └── settings.py
+│
+├── models/
+│   ├── user_model.py
+│   ├── tenant_model.py
+│   ├── request_model.py
+│   ├── document_model.py
+│   └── job_model.py
+│
+├── schemas/
+│   ├── auth_schema.py
+│   ├── tenant_schema.py
+│   ├── request_schema.py
+│   ├── document_schema.py
+│   └── rag_schema.py
+│
+├── services/
+│   ├── auth_service.py
+│   ├── tenant_service.py
+│   ├── llm_service.py
+│   ├── model_router.py
+│   ├── rag_service.py
+│   ├── embedding_service.py
+│   ├── vector_store.py
+│   ├── cache_service.py
+│   ├── permission_service.py
+│   └── usage_service.py
+│
+├── tasks/
+│   ├── celery_app.py
+│   └── document_tasks.py
+│
+├── tests/
+│   ├── test_auth.py
+│   ├── test_tenants.py
+│   ├── test_requests.py
+│   ├── test_documents.py
+│   └── test_rag.py
+│
+├── deployment/
+│   ├── docker/
+│   ├── kubernetes/
+│   └── monitoring/
+│
+├── main.py
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml
+└── .env.example
+This is a logical organization. You do not need to create every file today.
+7.1 Example API endpoint design
+Method	Endpoint	Responsibility
+POST	/v1/auth/token	Authenticate
+GET	/v1/tenants/me	Current tenant
+POST	/v1/ai/completions	AI completion
+GET	/v1/ai/usage	Usage report
+GET	/v1/models	Available models
+POST	/v1/documents	Upload document
+GET	/v1/documents/{id}	Document details
+POST	/v1/rag/query	RAG query
+GET	/v1/jobs/{id}	Background job status
+Notice that these are versioned endpoints. API versioning allows future changes without immediately breaking existing clients.
+Part 8 – Interview preparation
+8.1 Fifteen system design interview questions
+Try answering these without looking at the answers first.
+Practice questions
+1. What is the difference between high-level design and low-level design?
+HLD describes major components, services, data stores and their interactions. LLD describes detailed APIs, classes, schemas, algorithms and implementation decisions.
+2. Why should AI request processing be separated from document ingestion?
+AI completion is usually request-response oriented, while document ingestion can be long-running and resource-intensive. Separating them allows independent scaling, retries and failure isolation.
+3. What is multi-tenancy?
+A single platform serves multiple organizations while enforcing isolation of their users, data, configurations and usage.
+4. How do you prevent cross-tenant document retrieval?
+Derive tenant identity from authenticated context, enforce authorization, apply tenant filters to vector queries, and add database-level protections such as PostgreSQL RLS where appropriate.
+5. Why use Redis in an AI platform?
+For caching, distributed rate limiting, short-lived coordination and optionally queue infrastructure. It should not replace durable relational storage.
+6. Why use Celery?
+It moves long-running work out of HTTP request handling, supports worker concurrency, retries and independent scaling.
+7. What is a model router?
+A policy-driven component that selects an approved model and provider based on task type, capability, latency, cost, permissions and availability.
+8. How would you handle an LLM provider outage?
+Use timeouts, bounded retries, circuit breakers, concurrency controls, permitted provider fallback and controlled degraded responses.
+9. How do you scale a vector database?
+Choose an appropriate deployment, tune indexes, partition or shard where needed, optimize metadata filters, monitor query latency and plan capacity.
+10. Why use object storage for documents?
+It provides durable, scalable storage for large original files and decouples document bytes from API and worker compute.
+11. What is the transactional outbox pattern?
+The application writes business data and an outbox event in the same database transaction. A separate publisher delivers the event to the queue, reducing the risk of lost messages.
+12. What is idempotency?
+Repeating the same operation with the same idempotency key does not create duplicate effects. It is important for retries and message redelivery.
+13. How do you monitor AI platform quality?
+Monitor infrastructure and API SLIs, plus AI-specific metrics such as retrieval relevance, groundedness, answer quality, token usage and provider failures.
+14. How would you reduce LLM cost?
+Use task-appropriate models, token limits, caching where safe, batching, quotas, usage visibility and prompt/context optimization.
+15. What is the difference between control plane and data plane?
+The control plane manages policies and configuration. The data plane executes live requests and enforces those policies.
+8.2 System design scenario
+You are in an interview.
+The interviewer says:
+Design an AI platform for 10,000 registered users, 500 concurrent users, 200 AI requests per minute, and 100 document uploads per hour. It must support multiple LLM providers, RAG, tenant isolation, background processing and usage tracking.
+Your answer should follow this sequence:
+1.	Clarify requirements and assumptions.
+2.	Estimate request volume and token usage.
+3.	Draw the HLD.
+4.	Explain control plane and data plane.
+5.	Design tenant isolation.
+6.	Explain synchronous AI requests.
+7.	Explain asynchronous document ingestion.
+8.	Explain caching and model routing.
+9.	Discuss scaling and reliability.
+10.	Discuss security, monitoring and cost.
+Do not jump straight into naming technologies. Explain the problem each technology solves.
+Part 9 – Day 36 practical assignment
+Today's deliverable
+You do not need to implement the entire architecture today. Your job is to produce a system design document that demonstrates you can design the platform before writing code.
+Create this file inside your existing project:
+D:\Gaurev\Projects\AIPlatformGateway\docs\DAY36_SYSTEM_DESIGN.md
+Use the following structure:
+</>Markdown
+# Day 36 - Enterprise AI Platform System Design
+
+## 1. Business Problem
+
+Describe why the enterprise needs a centralized AI platform.
+
+## 2. Functional Requirements
+
+List authentication, multi-tenancy, model routing,
+RAG, document ingestion, usage tracking and administration.
+
+## 3. Non-Functional Requirements
+
+Define availability, latency, scalability, security,
+reliability and cost targets.
+
+## 4. Capacity Planning
+
+Calculate:
+- Average requests per second
+- Peak requests per second
+- Daily requests
+- Daily input tokens
+- Daily output tokens
+- Daily document storage
+
+## 5. High-Level Architecture
+
+Draw the architecture and explain each layer.
+
+## 6. Control Plane vs Data Plane
+
+Describe their responsibilities.
+
+## 7. Multi-Tenant Architecture
+
+Explain tenant isolation in PostgreSQL and vector storage.
+
+## 8. Database Design
+
+Define tenants, users, documents, jobs and AI requests.
+
+## 9. AI Request Flow
+
+Explain the synchronous model execution process.
+
+## 10. Document Ingestion Flow
+
+Explain object storage, Celery, workers,
+embeddings and vector indexing.
+
+## 11. Reliability
+
+Explain retries, timeouts, circuit breakers,
+idempotency and fallbacks.
+
+## 12. Observability
+
+Define important logs, metrics and traces.
+
+## 13. Cost Optimization
+
+Explain token budgets, model routing,
+caching and usage monitoring.
+
+## 14. Architecture Trade-offs
+
+Document the decisions and their disadvantages.
+Assignment checklist
+Completion tracker
+0%
+Define at least 8 functional requirements
+Define at least 6 non-functional requirements
+Calculate average and peak RPS
+Calculate daily token consumption
+Draw the complete HLD
+Explain control plane and data plane
+Design tenant isolation
+Define 8 or more API endpoints
+Explain synchronous and asynchronous flows
+Document 5 architecture trade-offs
+0 of 10 tasks completed. Your checklist updates as you work.
+Day 36 assessment
+Before moving to Day 37, try answering these five questions in your own words:
+1.	Why is a centralized AI platform better than allowing every department to integrate LLMs independently?
+2.	How would you prevent Company A from retrieving Company B's documents?
+3.	Why should document ingestion use Celery instead of processing files directly in FastAPI?
+4.	How would you handle an LLM provider that starts returning HTTP 429?
+5.	If the platform becomes slow even after adding more FastAPI replicas, what would you investigate?
+What comes next – Day 37: Distributed System Design: API Gateway, microservices, service-to-service communication, database scaling, partitioning, replication, consistency, event-driven architecture and failure handling.
+The key skill to develop from today onward is explaining not just which technology you choose, but why it is the right choice, what problem it solves and what trade-off it introduces.

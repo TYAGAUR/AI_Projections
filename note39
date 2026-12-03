@@ -1,0 +1,913 @@
+Advanced System Design for AI Workloads
+45-Day AI Platform Engineer Preparation
+System Design – Day 4
+Today's objective: Learn how to design an AI platform that can handle large-scale RAG workloads, high concurrent traffic, multiple LLM providers, and demanding latency and cost requirements.
+By the end of today, you should be able to answer:
+How would you design a scalable enterprise AI platform that supports 100,000 users, millions of documents, and thousands of concurrent AI requests?
+Part 1 – Scalable RAG Architecture
+2. Why basic RAG is not enough
+Your existing AI Platform Gateway has a basic RAG pipeline:
+User Question
+     |
+     v
+FastAPI
+     |
+     v
+Generate Query Embedding
+     |
+     v
+ChromaDB Search
+     |
+     v
+Retrieve Relevant Chunks
+     |
+     v
+OpenAI API
+     |
+     v
+Generate Answer
+     |
+     v
+Return Response
+This works for a small application.
+But imagine the following requirements:
+Requirement	Scale assumption
+Registered users	100,000
+Documents	5 million
+Average chunks per document	20
+Total vector records	100 million
+Concurrent users	5,000
+Daily AI requests	1 million
+These are design assumptions for this exercise, not measured performance figures.
+Your existing architecture needs to evolve.
+3. Enterprise-scale RAG architecture
+ 
+https://www.decodingai.com/p/production-rag-from-scratch-senior-architect-guide?action=share&utm_source=chatgpt.com
+
+A scalable design separates ingestion from retrieval.
+A. Document ingestion pipeline
+Document Upload
+      |
+      v
+API Gateway
+      |
+      v
+FastAPI Upload API
+      |
+      v
+Object Storage (S3 / Blob)
+      |
+      v
+PostgreSQL: Document Metadata
+      |
+      v
+Redis / Message Queue
+      |
+      v
+Document Processing Workers
+      |
+      v
+Text Extraction
+      |
+      v
+Chunking
+      |
+      v
+Embedding Generation
+      |
+      v
+Vector Database
+B. User query pipeline
+User Question
+      |
+      v
+API Gateway
+      |
+      v
+Authentication + Rate Limiting
+      |
+      v
+Semantic Cache (Redis)
+      |
+      +---- Cache Hit ----> Return Cached Answer
+      |
+      v
+Query Embedding
+      |
+      v
+Vector Database Retrieval
+      |
+      v
+Reranking
+      |
+      v
+Context Construction
+      |
+      v
+Model Router
+      |
+      v
+LLM Provider
+      |
+      v
+Answer + Source Citations
+Why separate these pipelines?
+Document ingestion is resource-intensive and can take several seconds or minutes.
+User queries are interactive and need low latency.
+If both run in the same execution pipeline, large document uploads can affect query response times.
+Therefore:
+•	API servers handle incoming requests.
+•	Workers handle document processing.
+•	Vector databases handle similarity search.
+•	Redis handles caching and coordination.
+•	LLM providers handle generation.
+Interview question: Why should document ingestion and query processing be separate services?
+Answer: They have different resource requirements, scaling patterns and latency objectives. Separating them enables independent scaling, prevents ingestion workloads from blocking interactive queries, and improves fault isolation.
+Part 2 – Vector Database Partitioning and Sharding
+4. What is vector database partitioning?
+Suppose your company has 100 million document chunks.
+Storing and searching all vectors in one undifferentiated collection can create operational and performance challenges.
+Partitioning divides data into smaller logical or physical groups.
+ 
+https://medium.com/%40akisharan/distributed-vector-search-how-real-vector-databases-scale-beyond-one-machine-466d8b22e0b5?utm_source=chatgpt.com
+Example:
+              Vector Database Router
+                       |
+          +------------+------------+
+          |            |            |
+          v            v            v
+       Shard 1       Shard 2       Shard 3
+       Tenant A      Tenant B      Tenant C
+          |            |            |
+       Vectors      Vectors      Vectors
+Common partitioning strategies
+Strategy	Description	Suitable use
+Tenant-based	Separate data by tenant	Enterprise SaaS
+Hash-based	Distribute records by hash	Large datasets
+Range-based	Distribute by a key range	Time-based or ordered data
+Collection-based	Separate collections	Different data domains
+Metadata filtering	Filter within shared collection	Smaller multi-tenant systems
+4.1 Tenant isolation
+Imagine three customers:
+•	Tenant A: ABC Bank
+•	Tenant B: XYZ Insurance
+•	Tenant C: PQR Logistics
+ABC Bank must never retrieve XYZ Insurance documents.
+Every vector record should contain tenant metadata:
+</>Python
+metadata = {
+    "tenant_id": "tenant_abc",
+    "document_id": "doc_101",
+    "filename": "bank_policy.pdf",
+    "chunk_index": 1
+}
+
+
+Retrieval must apply tenant filtering:
+</>Python
+results = document_collection.query(
+    query_embeddings=[query_embedding],
+    n_results=5,
+    where={
+        "tenant_id": authenticated_tenant_id
+    }
+)
+
+
+Important: authenticated_tenant_id must come from your verified authentication and authorization context, not directly from a user-supplied request parameter.
+4.2 Improve your existing vector metadata
+Your Day 19 implementation already uses user_id.
+For a multi-tenant enterprise platform, add tenant_id as well.
+Update your metadata creation in services/vector_store.py:
+</>Python
+metadata = {
+    "tenant_id": str(tenant_id),
+    "user_id": str(user_id),
+    "document_id": str(document_id),
+    "filename": filename,
+    "chunk_index": chunk_index,
+    "page_number": page_number if page_number is not None else -1
+}
+
+
+Then retrieval:
+</>Python
+results = document_collection.query(
+    query_embeddings=[query_embedding],
+    n_results=top_k,
+    where={
+        "$and": [
+            {"tenant_id": str(tenant_id)},
+            {"user_id": str(user_id)}
+        ]
+    }
+)
+
+
+Adapt your existing function signatures to accept tenant_id.
+For example:
+</>Python
+def search_document_chunks(
+    question: str,
+    tenant_id: int,
+    user_id: int,
+    top_k: int = 5
+):
+    # Generate embedding
+    # Apply tenant and user filters
+    # Retrieve matching chunks
+    Pass
+
+
+This is an architectural example, not a drop-in replacement for your complete existing function.
+Production consideration: Metadata filtering is one layer of isolation. Enforce document ownership in PostgreSQL, validate tenant membership, and test cross-tenant access. For highly regulated customers, dedicated collections, indexes or database instances may be appropriate.
+Part 3 – Semantic Caching
+5. What is semantic caching?
+Your Day 29 implementation introduced Redis caching.
+Traditional caching works with exact keys.
+For example:
+Question 1: What is our annual leave policy?
+Question 2: Explain the annual leave policy.
+These questions have different text but similar meanings.
+A traditional cache may treat them as two different requests.
+Semantic caching uses embeddings to identify questions with similar meanings.
+ 
+https://www.hubwiz.com/blog/redis-semantic-caching-for-llms/?utm_source=chatgpt.com
+Traditional cache vs semantic cache
+Feature	Traditional cache	Semantic cache
+Matching	Exact key	Similar meaning
+Speed	Very fast	Requires similarity search
+Storage	Redis key-value	Embeddings and answers
+Example	Identical question	Paraphrased question
+Main risk	Stale result	Incorrectly reused answer
+5.1 Semantic caching workflow
+User Question
+      |
+      v
+Generate Embedding
+      |
+      v
+Search Semantic Cache
+      |
+      v
+Similarity Score
+      |
+      +---- Above Threshold
+      |          |
+      |          v
+      |      Return Cached Answer
+      |
+      +---- Below Threshold
+                 |
+                 v
+           Normal RAG Pipeline
+                 |
+                 v
+           Generate Answer
+                 |
+                 v
+           Store Cache Entry
+5.2 Similarity threshold
+Suppose:
+•	Similarity score = 0.97
+•	Threshold = 0.95
+The system may consider the question sufficiently similar.
+But a score of 0.97 does not guarantee that the answer is safe to reuse.
+For example:
+•	"What is my account balance?"
+•	"What is my colleague's account balance?"
+These may be semantically similar but require different answers and permissions.
+Therefore, a production semantic cache must consider:
+1.	Tenant ID.
+2.	User or authorization scope.
+3.	Document versions.
+4.	Prompt version.
+5.	Model version.
+6.	Retrieval configuration.
+7.	Freshness and invalidation rules.
+5.3 Practical task: Design your semantic cache
+Create:
+services/
+    semantic_cache_service.py
+Implement these functions:
+</>Python
+def generate_cache_key(
+    tenant_id: int,
+    question: str,
+    model: str,
+    prompt_version: str
+):
+    pass
+
+
+def find_semantic_match(
+    tenant_id: int,
+    question: str,
+    similarity_threshold: float = 0.95
+):
+    pass
+
+
+def store_semantic_response(
+    tenant_id: int,
+    question: str,
+    answer: str,
+    model: str
+):
+    Pass
+
+
+For today's exercise, focus on the design and function contracts. A production implementation needs a vector-capable cache index or a separate vector collection; Redis key-value caching alone does not automatically provide semantic similarity search.
+Part 4 – Embedding Pipelines and Throughput
+6. Why embedding pipelines matter
+Your Day 18 implementation generates embeddings using:
+</>Python
+response = client.embeddings.create(
+    model=EMBEDDING_MODEL,
+    input=texts
+)
+
+
+This is sufficient for learning.
+But imagine processing 1 million document chunks.
+Sending each chunk individually creates unnecessary network overhead and may increase processing time.
+A better approach is batching.
+6.1 Batch embedding architecture
+10,000 Document Chunks
+          |
+          v
+      Batch Manager
+          |
+     +----+----+
+     |    |    |
+     v    v    v
+  Batch1 Batch2 Batch3
+     |    |    |
+     v    v    v
+ Embedding API Workers
+     |    |    |
+     +----+----+
+          |
+          v
+     Vector Database
+6.2 Batch processing example
+Create:
+services/embedding_batch_service.py
+</>Python
+from config.llm_config import client
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+EMBEDDING_MODEL = os.getenv(
+    "OPENAI_EMBEDDING_MODEL",
+    "text-embedding-3-small"
+)
+
+
+def generate_embedding_batch(
+    texts: list[str],
+    batch_size: int = 100
+):
+    if not texts:
+        return []
+
+    if any(not text.strip() for text in texts):
+        raise ValueError("Empty text found in batch.")
+
+    all_embeddings = []
+
+    for start in range(0, len(texts), batch_size):
+
+        batch = texts[start:start + batch_size]
+
+        response = client.embeddings.create(
+            model=EMBEDDING_MODEL,
+            input=batch
+        )
+
+        ordered_embeddings = sorted(
+            response.data,
+            key=lambda item: item.index
+        )
+
+        all_embeddings.extend(
+            item.embedding
+            for item in ordered_embeddings
+        )
+
+    return all_embeddings
+
+
+6.3 Why sort by index?
+An embedding API can return multiple embedding records.
+The index field identifies which input item each embedding belongs to.
+Sorting ensures that the embedding order matches the original chunk order before inserting records into your vector database.
+6.4 Production considerations
+Batch size should be configurable and constrained by:
+•	Provider input limits.
+•	Total token limits.
+•	Request payload size.
+•	Provider rate limits.
+•	Worker memory.
+•	Retry behaviour.
+Don't assume that increasing batch size always improves throughput.
+Use bounded concurrency and exponential backoff for transient failures.
+Part 5 – Model Routing and GPU Inference
+7. What is model routing?
+Your Day 16 implementation introduced model aliases:
+fast
+quality
+This is the foundation of model routing.
+An enterprise platform should select a model based on the request's requirements.
+Example:
+Task	Model category	Reason
+Simple classification	Small/fast	Low cost
+Document summarization	General-purpose	Balanced
+Complex reasoning	High-capability	Better reasoning
+Embedding generation	Embedding model	Vector generation
+Code generation	Code-capable model	Programming tasks
+7.1 Model router architecture
+ 
+https://www.digitalocean.com/community/tutorials/inference-routing-model-task-matching?utm_source=chatgpt.com
+              User Request
+                    |
+                    v
+               Model Router
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+        Fast     Quality    Embedding
+        Model     Model       Model
+          |         |         |
+          v         v         v
+       Provider  Provider  Embedding
+          |         |         |
+          +---------+---------+
+                    |
+                    v
+               AI Response
+7.2 Implement a simple model router
+Create:
+services/intelligent_model_router.py
+</>Python
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MODEL_CONFIG = {
+    "fast": {
+        "provider": "openai",
+        "model": os.getenv("OPENAI_FAST_MODEL")
+    },
+    "quality": {
+        "provider": "openai",
+        "model": os.getenv("OPENAI_QUALITY_MODEL")
+    },
+    "embedding": {
+        "provider": "openai",
+        "model": os.getenv(
+            "OPENAI_EMBEDDING_MODEL",
+            "text-embedding-3-small"
+        )
+    }
+}
+
+
+def select_model(task_type: str):
+
+    if task_type not in MODEL_CONFIG:
+        raise ValueError("Unsupported task type.")
+
+    selected = MODEL_CONFIG[task_type]
+
+    if not selected["model"]:
+        raise RuntimeError(
+            f"Model is not configured for {task_type}"
+        )
+
+    return selected
+
+
+Example:
+</>Python
+selected_model = select_model("quality")
+
+print(selected_model)
+
+
+Expected structure:
+</>Python
+{
+    "provider": "openai",
+    "model": "configured-model-name"
+}
+
+
+Use model names actually enabled in your API project.
+This is a basic router. A production router should also consider:
+•	Provider availability.
+•	Model capabilities.
+•	Cost per input/output token.
+•	Rate limits.
+•	Latency.
+•	Context-window limits.
+•	Data residency requirements.
+•	Circuit-breaker status.
+8. GPU inference fundamentals
+When a company hosts its own open-source LLM, it may use GPUs instead of an external model API.
+ 
+https://medium.com/%40xiaxiami/hosting-llms-from-fundamentals-to-scaled-production-with-hands-on-tutorial-6598d16810e0
+
+
+Important concepts:
+Term	Meaning
+GPU	Hardware optimized for parallel computation
+VRAM	GPU memory
+Quantization	Lower precision model representation
+Batching	Processing multiple requests together
+Throughput	Requests or tokens processed per unit time
+Concurrency	Number of requests being processed simultaneously
+Autoscaling	Increasing or decreasing serving capacity
+8.1 Quantization
+Quantization reduces the precision used to represent model weights.
+For example:
+•	FP32: 32-bit floating point.
+•	FP16: 16-bit floating point.
+•	INT8: 8-bit integer.
+•	INT4: 4-bit integer.
+Lower precision can reduce memory requirements and improve inference efficiency, depending on the model, hardware and runtime.
+There may be trade-offs in accuracy and output quality.
+8.2 Continuous batching
+Suppose four users send requests at slightly different times.
+Without dynamic batching, each request may be processed separately.
+With continuous batching, an inference server can schedule multiple requests together as capacity becomes available.
+This improves GPU utilization, although it requires careful scheduling to avoid excessive waiting for individual users.
+Common serving technologies include:
+•	vLLM
+•	NVIDIA Triton Inference Server
+•	Hugging Face TGI
+You do not need to deploy a GPU server today. You need to understand how an AI Platform Engineer would integrate and operate one.
+Part 6 – AI Performance Engineering
+9. Important AI latency metrics
+A normal API latency metric is not sufficient for AI systems.
+You need to understand the components of the total response time.
+Total Response Latency
+       |
+       +-- Authentication
+       |
+       +-- Cache Lookup
+       |
+       +-- Embedding Generation
+       |
+       +-- Vector Retrieval
+       |
+       +-- Reranking
+       |
+       +-- LLM Generation
+       |
+       +-- Response Processing
+9.1 Key metrics
+Metric	Meaning
+TTFT	Time to First Token
+Tokens/sec	Output generation speed
+P50 latency	Median response latency
+P95 latency	95% of requests finish within this time
+P99 latency	99% of requests finish within this time
+Throughput	Requests or tokens processed per second
+Cache hit ratio	Percentage of requests served from cache
+9.2 Example performance breakdown
+Assume an AI query has the following latency:
+Component	Time
+Authentication	20 ms
+Cache lookup	10 ms
+Query embedding	100 ms
+Vector retrieval	80 ms
+Reranking	150 ms
+LLM first token	700 ms
+LLM generation	1,200 ms
+Response processing	40 ms
+Total	2,300 ms
+Example AI request latency breakdown
+Illustrative values, not measured project performance.
+ 
+Notice that LLM generation dominates this example.
+Optimizing database queries alone will not solve the main latency problem.
+9.3 Performance optimization strategies
+Problem	Optimization
+Slow embedding	Batch embedding, caching
+Slow retrieval	Index tuning, metadata filters
+Slow generation	Smaller model, shorter context
+High token cost	Prompt optimization, output limits
+High concurrency	Async I/O, bounded concurrency
+Repeated questions	Semantic caching
+Large document processing	Background workers
+Provider rate limits	Rate limiting and model routing
+10. Streaming and backpressure
+Your Day 17 implementation introduced streaming responses.
+Streaming lets the user see output as it is generated instead of waiting for the entire response.
+Client
+  |
+  v
+FastAPI Streaming Endpoint
+  |
+  v
+LLM Provider
+  |
+  v
+Token 1 -----> Client
+Token 2 -----> Client
+Token 3 -----> Client
+Token 4 -----> Client
+What is backpressure?
+Suppose an LLM generates tokens faster than a client can consume them.
+The application needs to avoid accumulating unlimited buffered output.
+Backpressure is the mechanism by which a slower consumer limits or slows production.
+For production streaming:
+•	Use bounded buffers.
+•	Handle disconnected clients.
+•	Cancel upstream work where supported.
+•	Apply request timeouts.
+•	Limit concurrent streams.
+•	Avoid retrying a stream blindly after partial output.
+Interview question: Why is streaming useful in AI applications?
+Answer: Streaming reduces perceived latency by delivering partial output as it becomes available. It improves interactive user experience, especially for long responses. However, the system must manage connection lifetimes, client disconnections, backpressure and partial failures.
+Part 7 – Practical Implementation in AIPlatformGateway
+11. Today's project changes
+Your existing project has already covered:
+•	FastAPI.
+•	PostgreSQL.
+•	Redis.
+•	Celery.
+•	ChromaDB.
+•	RAG.
+•	Authentication.
+•	Model routing foundations.
+•	Monitoring.
+Today, we will organize the next layer of architecture.
+Recommended structure:
+AIPlatformGateway/
+│
+├── api/
+│   ├── requests.py
+│   ├── documents.py
+│   ├── jobs.py
+│   └── health.py
+│
+├── config/
+│   ├── database.py
+│   ├── redis_config.py
+│   ├── llm_config.py
+│   └── vector_config.py
+│
+├── services/
+│   ├── rag_service.py
+│   ├── vector_store.py
+│   ├── embedding_service.py
+│   ├── embedding_batch_service.py
+│   ├── semantic_cache_service.py
+│   ├── intelligent_model_router.py
+│   └── performance_service.py
+│
+├── tasks/
+│   ├── celery_app.py
+│   └── document_tasks.py
+│
+├── schemas/
+├── models/
+├── tests/
+├── docs/
+└── main.py
+12. Create a performance measurement service
+Create:
+services/performance_service.py
+</>Python
+import time
+import logging
+from functools import wraps
+
+logger = logging.getLogger(__name__)
+
+
+def measure_execution_time(operation_name: str):
+
+    def decorator(func):
+
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+
+            start_time = time.perf_counter()
+
+            try:
+                result = await func(*args, **kwargs)
+
+                elapsed = (
+                    time.perf_counter() - start_time
+                ) * 1000
+
+                logger.info(
+                    "AI operation completed",
+                    extra={
+                        "operation": operation_name,
+                        "latency_ms": round(elapsed, 2),
+                        "status": "success"
+                    }
+                )
+
+                return result
+
+            except Exception:
+
+                elapsed = (
+                    time.perf_counter() - start_time
+                ) * 1000
+
+                logger.exception(
+                    "AI operation failed",
+                    extra={
+                        "operation": operation_name,
+                        "latency_ms": round(elapsed, 2),
+                        "status": "failed"
+                    }
+                )
+
+                raise
+
+        return wrapper
+
+    return decorator
+
+
+Example:
+</>Python
+from services.performance_service import (
+    measure_execution_time
+)
+
+
+@measure_execution_time("rag_query")
+async def execute_rag_query(question: str):
+
+    # Call your existing RAG service here.
+    return {
+        "question": question,
+        "status": "completed"
+    }
+
+
+This decorator is intended for async functions. For synchronous functions, implement a separate synchronous decorator rather than applying this one.
+Never log sensitive prompts, credentials or private document contents in performance logs.
+13. Design a simple performance report
+For a RAG request, capture:
+</>Python
+performance_report = {
+    "embedding_latency_ms": 100,
+    "retrieval_latency_ms": 80,
+    "reranking_latency_ms": 150,
+    "llm_latency_ms": 1900,
+    "total_latency_ms": 2300,
+    "input_tokens": 1200,
+    "output_tokens": 350,
+    "cache_hit": False
+}
+
+
+These values are illustrative.
+Your task is to add instrumentation around your actual embedding, retrieval and generation functions and collect real measurements.
+Part 8 – Interview Questions
+14. Core technical questions
+Q1. How would you scale a RAG application to 100 million vector records?
+Expected answer:
+•	Partition vector data.
+•	Use appropriate indexing.
+•	Apply tenant metadata filters.
+•	Separate ingestion and query services.
+•	Batch embeddings.
+•	Scale workers independently.
+•	Monitor retrieval latency and recall.
+•	Consider sharding or managed vector infrastructure.
+Q2. What is the difference between traditional caching and semantic caching?
+Traditional caching matches exact keys. Semantic caching compares vector representations to identify similar questions. Semantic caching needs strict tenant, authorization and freshness controls.
+Q3. What is vector database sharding?
+It distributes vector records across multiple shards so that storage and query workload can scale beyond a single database partition or node.
+Q4. What is TTFT?
+Time to First Token. It measures how long a user waits before receiving the first generated token.
+Q5. How do you reduce LLM latency?
+•	Use an appropriate smaller model.
+•	Reduce prompt and context size.
+•	Use streaming.
+•	Cache repeated requests.
+•	Optimize retrieval.
+•	Batch embedding requests.
+•	Reduce unnecessary model calls.
+Q6. What is continuous batching?
+A serving technique that dynamically schedules incoming generation requests together to improve GPU utilization and throughput.
+Q7. What is quantization?
+Reducing model parameter precision to reduce memory requirements and potentially improve inference performance.
+Q8. Why separate embedding and generation models?
+They perform different tasks and have different performance, cost and scaling characteristics.
+Q9. What is backpressure?
+A mechanism that prevents producers from overwhelming slower consumers by controlling the flow of data.
+Q10. How do you prevent cross-tenant data leakage in RAG?
+•	Authenticate the user.
+•	Resolve tenant membership server-side.
+•	Apply tenant filters during retrieval.
+•	Enforce document ownership.
+•	Scope semantic caches.
+•	Test unauthorized cross-tenant access.
+•	Audit sensitive access.
+15. Advanced system-design questions
+Q11. How would you support multiple LLM providers?
+Design a model router with a common provider interface, capability registry, health checks, timeouts, retry policies, circuit breakers and fallback rules.
+Q12. How would you handle one million document chunks during ingestion?
+Use object storage, persistent jobs, distributed workers, chunking, bounded embedding batches, rate limits, retry policies, idempotent indexing and monitoring.
+Q13. How would you improve RAG answer quality?
+Improve document extraction, chunking, retrieval, metadata filtering, reranking, context construction and evaluation. Track groundedness and retrieval quality, not just API availability.
+Q14. How would you reduce AI infrastructure costs?
+Use model routing, semantic caching, token limits, batching, smaller models for simpler tasks, GPU utilization optimization and workload-specific autoscaling.
+Q15. What happens if the vector database becomes unavailable?
+Return a controlled degraded response or use a validated fallback if available. Do not silently generate answers as if retrieval succeeded. Alert operations and apply bounded retries.
+Part 9 – Practical Assignment
+Required before Day 40
+16. Build an AI workload design document
+Create:
+docs/DAY39_ADVANCED_AI_WORKLOAD_DESIGN.md
+Your document should contain:
+1.	Enterprise RAG architecture.
+2.	Separate ingestion and query pipelines.
+3.	Tenant-based vector isolation.
+4.	Semantic caching design.
+5.	Embedding batch processing.
+6.	Model routing strategy.
+7.	GPU inference fundamentals.
+8.	Latency measurement strategy.
+9.	Cost optimization strategy.
+10.	Failure-handling strategy.
+Implementation checklist
+Day 39 progress
+0%
+Create embedding_batch_service.py
+Create intelligent_model_router.py
+Create semantic_cache_service.py function contracts
+Add tenant_id to document metadata design
+Design tenant-filtered retrieval
+Create performance_service.py
+Measure actual RAG pipeline latency
+Document AI workload architecture
+0 of 8 tasks completed
+17. Day 39 assessment
+1. Which pipeline should process large document uploads?
+Background worker pipeline		Correct
+Document extraction and embedding are long-running workloads, so background workers should process them independently.
+2. What is the main purpose of vector sharding?
+Distribute vector storage and query workload	Correct
+Sharding distributes data and workload across multiple partitions or nodes.
+3. What does TTFT measure?
+Time to first token		Correct
+TTFT measures the time from request initiation until the first generated token arrives.
+4. What is semantic caching based on?
+Similarity of meaning		Correct
+Semantic caching uses vector similarity to identify semantically similar queries.
+5. What is a key risk of semantic caching?
+It may reuse an answer across the wrong authorization scope	Correct
+A similar question may belong to a different user, tenant, document version or permission scope.
+6. Why use embedding batches?
+Reduce per-request overhead and improve throughput	Correct
+Batching can improve throughput, but requests still need to respect provider limits.
+7. What is quantization?
+Reducing model weight precision	Correct
+Quantization reduces numerical precision, often reducing model memory requirements.
+8. What does backpressure protect?
+A producer overwhelming a slower consumer	Correct
+Backpressure controls data flow when the consumer cannot keep up.
+Score: 8/8
+Retake assessment
+Day 39 – Final Interview Takeaway
+Day 39 – Final Interview Takeaway
+An effective AI Platform Engineer needs to understand more than calling an LLM API.
+You must be able to design the entire workload:
+•	Ingestion at scale.
+•	Vector storage and retrieval.
+•	Tenant isolation.
+•	Semantic caching.
+•	Embedding throughput.
+•	Model routing.
+•	GPU inference.
+•	Streaming.
+•	Performance monitoring.
+•	Cost optimization.
+Your most important design principle today: Scale ingestion, retrieval, and generation independently. They are different workloads with different resource requirements.
+Tomorrow – Day 40
+Distributed AI Systems and Multi-Tenant Platform Architecture
+We will cover:
+1.	Microservices vs modular monolith for AI platforms.
+2.	Multi-tenant architecture patterns.
+3.	API gateway and service-to-service communication.
+4.	Distributed tracing and request correlation.
+5.	Event-driven architecture.
+6.	Tenant-level usage and billing.
+7.	Designing an enterprise AI platform across multiple teams.
+Continue with Day 40 when you're ready.

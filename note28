@@ -1,0 +1,548 @@
+Week 4 Infrastructure Assessment
+Day 28 of 45
+Infrastructure & DevOps
+Today is your Week 4 practical assessment. We will connect everything covered in Days 22–27 and test whether you can explain, deploy, monitor, and troubleshoot an AI Platform Gateway in a production-style environment.
+Today's target: Think like an AI Platform Engineer responsible for operating an application—not just writing its API code.
+2. Week 4 revision: What you must know
+Day	Topic	Interview-level understanding
+22	Docker	Images, containers, Dockerfile, volumes, networks
+23	GitHub Actions	CI, automated tests, workflow, jobs, runners
+24	Docker Hub	Image build, tagging, registry, push and pull
+25	Kubernetes fundamentals	Pods, Deployments, Services, ConfigMaps, Secrets
+26	Advanced Kubernetes	Ingress, storage, namespaces, RBAC, resource limits
+27	Deployment and monitoring	Rollouts, rollback, health probes, Prometheus, troubleshooting
+28	Assessment	Integrate all infrastructure concepts
+Quick revision questions
+Before moving to the practical exercise, make sure you can explain:
+1.	What is the difference between a Docker image and a container?
+2.	Why does a FastAPI container use db instead of localhost to connect to PostgreSQL inside Docker Compose?
+3.	What is the difference between CI and CD?
+4.	Why should a production Docker image use an immutable tag?
+5.	What is the difference between a Pod, Deployment and Service?
+6.	Why are ConfigMaps and Secrets separate?
+7.	What is the difference between readiness and liveness probes?
+8.	How does Kubernetes perform a rolling update?
+9.	What does Prometheus collect?
+10.	Why should an AI application monitor LLM latency and token usage in addition to CPU and memory?
+3. Production architecture challenge
+Scenario
+You are responsible for designing an AI Platform Gateway with these capabilities:
+•	10,000 registered users.
+•	FastAPI-based REST API.
+•	User registration and JWT authentication.
+•	PostgreSQL for user and request records.
+•	Document upload and processing.
+•	Embeddings and vector search for RAG.
+•	OpenAI API integration.
+•	Background document-processing workers.
+•	Kubernetes deployment with multiple API replicas.
+•	Automated testing and Docker image publishing.
+•	Monitoring, logging and alerting.
+Recommended architecture
+Users / Web or Mobile Clients
+HTTPS requests
+Ingress / API Gateway
+TLS, routing, rate limiting
+Kubernetes – AI Platform Namespace
+API Pod 1
+FastAPI
+API Pod 2
+FastAPI
+API Pod 3
+FastAPI
+Shared application services
+Background Queue
+Redis / RabbitMQ
+Worker Pods
+Document processing
+PostgreSQL
+Managed database
+Vector Database
+Shared / managed service
+External AI Provider
+LLM and embedding APIs
+Observability
+Prometheus • Grafana • Centralized Logs • OpenTelemetry
+   
+Understand each component
+Component	Responsibility
+Ingress	Receives external traffic and routes it to the application
+FastAPI Pods	Handle authentication, API requests and business logic
+PostgreSQL	Stores users, request history and metadata
+Queue	Holds document-processing jobs
+Worker Pods	Extract text, chunk documents and generate embeddings
+Vector database	Stores and retrieves document embeddings
+LLM provider	Generates AI responses
+Prometheus	Collects metrics
+Grafana	Displays dashboards and alerts
+Important architecture decisions
+1. API Pods should be stateless.
+Do not store critical user sessions, task states or uploaded documents only in a Pod's local memory or filesystem. A Pod can restart or be replaced.
+2. Use shared database and vector services.
+All API replicas should connect to the same appropriately managed PostgreSQL service and shared vector database. Do not create a separate PostgreSQL database for every API Pod.
+Your current learning implementation uses local ChromaDB persistence. That is useful for development, but it is not a suitable assumption for multiple production replicas. Use a managed/shared vector database designed for concurrent access.
+3. Use a durable background queue.
+Your earlier in-memory task dictionary is suitable for learning but loses tasks when the process restarts. Use a queue such as Redis-backed Celery or RabbitMQ-backed workers, with durable task tracking, retries and failure handling.
+4. Scale API and worker workloads differently.
+•	API Pods: scale based on request rate, latency and concurrency.
+•	Worker Pods: scale based on queue depth and processing delay.
+•	Database and vector services: monitor connection limits, query latency and capacity.
+5. Kubernetes scaling does not increase external LLM capacity.
+More API replicas can increase requests to the provider and make rate limiting or cost problems worse. Use concurrency controls, timeouts, bounded retries, backoff and provider quota monitoring.
+4. Practical exercise A – Review your Docker deployment
+Open your existing AIPlatformGateway project in VS Code.
+Your project should have a structure broadly similar to:
+AIPlatformGateway/
+│
+├── api/
+├── config/
+├── models/
+├── schemas/
+├── services/
+├── tests/
+│
+├── main.py
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml
+├── .dockerignore
+├── .gitignore
+└── .env
+Task 1: Review Dockerfile
+Confirm that your Dockerfile:
+•	Uses a suitable Python base image.
+•	Sets a working directory.
+•	Installs dependencies from requirements.txt.
+•	Copies application code.
+•	Starts Uvicorn on 0.0.0.0.
+•	Does not copy .env, .venv or chroma_db into the image.
+Example:
+</>dockerfile
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+Task 2: Review .dockerignore
+.venv/
+__pycache__/
+*.pyc
+.env
+.git/
+.pytest_cache/
+chroma_db/
+logs/
+Why exclude these?
+•	.env: prevents secrets from entering the image build context.
+•	.venv: avoids copying the local Windows environment.
+•	chroma_db: avoids packaging local vector database files.
+•	.git: keeps source-control metadata out of the image.
+Task 3: Review Docker Compose
+Your Compose configuration should provide the API and its development database. For example:
+</>YAML
+services:
+  api:
+    build: .
+    container_name: ai-platform-api
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/ai_platform_db
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    container_name: ai-platform-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ai_platform_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_platform_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+
+
+Create or update the .env file with:
+</>env
+POSTGRES_PASSWORD=your_local_database_password
+
+This is a development example, not a production secret-management design. Make sure your password does not contain URL-reserved characters unless you URL-encode them in the database connection URL.
+Important: Inside Compose, the hostname is db, not localhost, because the API connects to the database service over the Compose network.
+Task 4: Run and inspect
+Open the VS Code PowerShell terminal:
+docker compose up --build
+In another terminal:
+docker compose ps
+docker compose logs -f api
+Test:
+http://localhost:8000/docs
+Stop the services:
+docker compose down
+Do not use docker compose down -v unless you deliberately want to delete the named database volume and its stored data.
+5. Practical exercise B – CI/CD pipeline
+Your next objective is to make sure that code is tested before a new Docker image is published.
+Pipeline flow
+1
+Developer pushes code
+Git commit and push to GitHub
+2
+GitHub Actions starts
+Workflow is triggered by a push to main
+3
+Install dependencies
+Set up Python and install requirements
+4
+Run automated tests
+Execute pytest and stop if tests fail
+5
+Build Docker image
+Build only after tests pass
+6
+Push to Docker Hub
+Publish immutable image tag
+7
+Deploy
+Release the approved image to the target environment
+Task 1: Check GitHub Actions workflow
+Open:
+.github/
+  workflows/
+    ci.yml
+A basic CI workflow:
+</>YAML
+name: AI Platform Gateway CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest tests -v
+
+This is the test stage. Your image-publishing job should depend on it using needs: test, and should publish only from the intended branch—not from untrusted pull requests.
+Task 2: Understand Docker image versioning
+Avoid relying on latest as your only production deployment reference.
+Examples:
+ai-platform-gateway:v1.0
+ai-platform-gateway:v1.1
+ai-platform-gateway:commit-a81f3c2
+A commit-based tag identifies exactly which source revision produced an image. Deployments should use an immutable version or digest so that you can identify and reproduce the release.
+Task 3: GitHub secrets
+For a Docker Hub publishing workflow, configure repository secrets such as:
+DOCKERHUB_USERNAME
+DOCKERHUB_TOKEN
+Never put registry credentials, OpenAI keys, JWT secrets or production database passwords directly into the YAML file or Git repository.
+6. Practical exercise C – Kubernetes deployment
+Now imagine that the Docker image is ready and you need to run three API replicas in Kubernetes.
+Task 1: Create the deployment manifest
+Create this folder and file manually in VS Code:
+k8s/
+  deployment.yaml
+Add:
+</>YAML
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: ai-platform-gateway
+  labels:
+    app: ai-platform-gateway
+
+spec:
+  replicas: 3
+
+  selector:
+    matchLabels:
+      app: ai-platform-gateway
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  template:
+    metadata:
+      labels:
+        app: ai-platform-gateway
+
+    spec:
+      containers:
+        - name: api
+
+          image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:YOUR_COMMIT_TAG
+
+          ports:
+            - containerPort: 8000
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 5
+            failureThreshold: 30
+
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 20
+            failureThreshold: 3
+
+Replace the image placeholder with the actual image repository and tag.
+The /health/live and /health/ready endpoints must exist in your FastAPI application before deploying this manifest.
+Why these settings?
+•	replicas: 3: requests can be served by multiple API Pods.
+•	maxSurge: 1: allows one additional Pod during rollout.
+•	maxUnavailable: 0: avoids intentionally reducing available replicas during rollout.
+•	requests: resources Kubernetes uses when scheduling the Pod.
+•	limits: resource ceilings for the container.
+•	startupProbe: allows time for the application to start.
+•	readinessProbe: prevents traffic being sent to a Pod that is not ready.
+•	livenessProbe: detects a container that should be restarted.
+These resource values are starting examples for learning, not capacity-tested production settings.
+Task 2: Create the Service manifest
+Create:
+k8s/
+  service.yaml
+Add:
+</>YAML
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: ai-platform-service
+
+spec:
+  type: ClusterIP
+
+  selector:
+    app: ai-platform-gateway
+
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP
+
+The Service gives your three API Pods a stable internal network endpoint.
+Task 3: Apply the deployment
+If your Kubernetes cluster is running and kubectl is configured:
+kubectl apply -f k8s/deployment.yaml
+kubectl apply -f k8s/service.yaml
+Inspect:
+kubectl get deployments
+kubectl get pods
+kubectl get services
+Check rollout:
+kubectl rollout status deployment/ai-platform-gateway
+Task 4: Practice a rollout and rollback
+After publishing a new image, update the image tag in deployment.yaml and apply it again.
+Inspect rollout history:
+kubectl rollout history deployment/ai-platform-gateway
+If the release is unhealthy:
+kubectl rollout undo deployment/ai-platform-gateway
+Then verify:
+kubectl rollout status deployment/ai-platform-gateway
+kubectl get pods
+Remember: Deployment rollback does not undo database migrations or external side effects. Database changes need their own safe migration strategy.
+Task 5: Understand Kubernetes configuration and secrets
+Keep non-sensitive configuration in a ConfigMap and sensitive credentials in a Secret or, preferably, a managed secrets service.
+Example ConfigMap:
+</>YAML
+apiVersion: v1
+kind: ConfigMap
+
+metadata:
+  name: ai-platform-config
+
+data:
+  OPENAI_MODEL: "your-supported-model"
+  LOG_LEVEL: "INFO"
+
+Reference it in your container:
+envFrom:
+  - configMapRef:
+      name: ai-platform-config
+
+For secrets, do not commit real values to Git. Kubernetes Secret values are base64-encoded in manifests, which is not encryption. Production systems should use appropriate encryption at rest, RBAC restrictions and preferably an external secret manager.
+7. Practical exercise D – Monitoring and incident diagnosis
+Task 1: Understand the metrics dashboard
+Your AI Platform Gateway dashboard should cover at least these measurements:
+Metric	What it tells you
+Requests per second	Incoming traffic volume
+p95 latency	How long most requests take
+HTTP 5xx rate	Application/server failure rate
+Pod restarts	Container instability
+CPU and memory	Infrastructure utilization
+LLM latency	External AI provider response time
+Token usage	Model consumption and cost trends
+Retrieval latency	Vector search performance
+Queue depth	Background processing backlog
+Worker failure rate	Document-processing reliability
+Task 2: Incident simulation
+Production incident
+At 10:00 AM, your monitoring dashboard reports:
+•	API replicas: 3
+•	One Pod: CrashLoopBackOff
+•	p95 latency: increased from 2 seconds to 9 seconds
+•	OpenAI API errors: increased significantly
+•	CPU usage: normal
+•	Memory usage: normal
+Your task: Diagnose the issue and explain the recovery strategy.
+Use this investigation order:
+1.	Check Deployment rollout status.
+2.	Inspect the unhealthy Pod using kubectl describe pod.
+3.	Inspect current and previous container logs.
+4.	Check whether the failure began after a new deployment.
+5.	Check OpenAI timeout, rate-limit and provider-error logs.
+6.	Inspect traces or correlated logs to identify where latency is accumulating.
+7.	Decide whether to roll back, reduce concurrency or apply a controlled provider fallback.
+8.	Confirm recovery using Pod readiness, p95 latency, error rate and representative RAG requests.
+Example diagnostic commands:
+kubectl get pods
+kubectl describe pod POD_NAME
+kubectl logs POD_NAME
+kubectl logs POD_NAME --previous
+kubectl get deployments
+kubectl get endpointslices
+kubectl top pods
+kubectl top pods requires the Kubernetes Metrics API to be available.
+A strong interview answer: Normal CPU and memory do not prove that the application is healthy. The bottleneck may be external LLM latency, provider rate limits, database connection pools, network calls or queue delays. More API replicas can worsen provider throttling if concurrency is not controlled.
+8. Week 4 architecture assessment
+Try to answer these questions without referring to the lessons.
+Your assessment answers
+0/15 attempted
+Write your answers in your own words. You can complete this assessment in sections.
+1. Docker
+Explain the difference between an image and a container.
+2. Docker Compose
+Why does the API use `db` instead of `localhost` to connect to PostgreSQL?
+3. CI/CD
+What should happen when automated tests fail in a CI/CD pipeline?
+4. Registry
+Why is a commit-based Docker image tag better than relying only on `latest`?
+5. Kubernetes
+Explain the relationship between Pod, Deployment and Service.
+6. Configuration
+What is the difference between ConfigMap and Secret?
+7. Health checks
+Explain startup, readiness and liveness probes.
+8. Deployment
+How does a rolling update reduce deployment risk?
+9. Rollback
+What does `kubectl rollout undo` restore, and what does it not restore?
+10. Monitoring
+What are the three pillars of observability?
+11. Troubleshooting
+How would you investigate a Pod in CrashLoopBackOff?
+12. Scaling
+Why should API Pods and document-processing workers scale independently?
+13. RAG infrastructure
+Why is local ChromaDB storage not a safe default for multiple API replicas?
+14. Provider reliability
+How would you protect your AI platform from LLM provider rate limits?
+15. Architecture
+How would you design a system that supports 10,000 users without assuming all 10,000 are concurrently active?
+Submit answers for evaluation
+9. Additional interview questions
+These are slightly more advanced questions that can distinguish a beginner from someone who understands production operations.
+1. How would you handle a sudden 10x increase in API traffic?
+Discuss autoscaling, rate limiting, queues, database connection pools, caching and provider quotas.
+2. How would you prevent duplicate document-processing jobs?
+Discuss idempotency keys, unique job identifiers, durable job state and retry handling.
+3. What happens if PostgreSQL becomes unavailable?
+Discuss connection timeouts, readiness behavior, retries with backoff, circuit breakers and recovery.
+4. How would you deploy a new database schema without downtime?
+Discuss backward-compatible expand-and-contract migrations.
+5. How would you monitor RAG answer quality in production?
+Discuss retrieval relevance, groundedness, valid citations, evaluation datasets and user feedback.
+6. How would you protect an AI platform from excessive LLM costs?
+Discuss per-user quotas, token limits, model routing, caching, budgets and usage monitoring.
+7. How would you investigate high latency when all Pods are healthy?
+Use distributed tracing to inspect time spent in the database, vector search, queue and LLM provider.
+10. Practical completion checklist
+Day 28 progress
+0%
+Review Dockerfile and .dockerignore
+Run API and PostgreSQL using Docker Compose
+Understand the GitHub Actions CI workflow
+Understand Docker Hub image tagging and publishing
+Review Kubernetes Deployment and Service YAML
+Understand ConfigMap and Secret management
+Understand startup, readiness and liveness probes
+Practice rollout status and rollback commands
+Review Prometheus and Grafana monitoring
+Complete the production incident simulation
+Attempt all 15 assessment questions
+Explain the 10,000-user AI platform architecture
+0 of 12 tasks completed
+11. What you should be able to explain in an interview
+By the end of Day 28, you should be able to give a coherent explanation like this:
+I containerize the FastAPI application using Docker and use Docker Compose for local multi-service development. I configure GitHub Actions to run automated tests before building and publishing an immutable Docker image. I deploy the application on Kubernetes using Deployments and Services, configure resource requests, limits and health probes, and use rolling updates for controlled releases. I monitor application and infrastructure metrics through Prometheus and Grafana, and use logs and traces to investigate production issues. For AI workloads, I additionally monitor token consumption, provider errors, embedding latency, retrieval quality and background-processing queues.
+This is the level of connected understanding expected in an AI Platform Engineer interview.
+12. Day 29 preview
+Next: Day 29
+Advanced production infrastructure and reliability engineering
+We will begin the next phase with:
+•	Redis caching and distributed rate limiting.
+•	Background workers using Celery and Redis.
+•	Retry policies, exponential backoff and dead-letter queues.
+•	Idempotency and reliable job processing.
+•	Database connection pooling and performance.
+•	Resilience patterns for external LLM APIs.
+My recommendation: Complete the practical exercises and attempt the 15-question assessment before moving to Day 29. That will help identify whether your Docker, CI/CD and Kubernetes foundations are strong enough for advanced AI platform system design.

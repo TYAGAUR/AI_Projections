@@ -1,0 +1,545 @@
+Distributed AI Systems and Multi-Tenant Platform Architecture
+45-Day AI Platform Engineer Preparation
+System Design – Day 5
+Day 39 assessment: 8/8 — excellent. Today we’ll build on that foundation and focus on designing an AI platform that multiple enterprise customers and engineering teams can use safely and reliably.
+1. Today's 3-hour schedule
+Time	Topic	Duration
+0:00–0:30	Microservices vs modular monolith	30 min
+0:30–1:00	Multi-tenant architecture	30 min
+1:00–1:30	API gateway and service communication	30 min
+1:30–2:00	Event-driven architecture	30 min
+2:00–2:30	Tenant usage, quotas and billing	30 min
+2:30–3:00	Implementation and interview practice	30 min
+Part 1 – Microservices vs Modular Monolith
+2. What is a modular monolith?
+A modular monolith is one deployable application organized into well-separated modules.
+Your current AI Platform Gateway is a good learning example:
+AIPlatformGateway
+        |
+        +-- Authentication
+        +-- Request Management
+        +-- RAG
+        +-- Document Processing
+        +-- Model Routing
+        +-- Usage Tracking
+        +-- Monitoring
+The modules may have separate Python packages, but they run as one application.
+Advantages
+•	Easier to develop and debug.
+•	Fewer network calls between modules.
+•	Simpler local setup.
+•	Easier transactions when modules share a database.
+•	Suitable for a small team and early product.
+Disadvantages
+•	Modules may become tightly coupled.
+•	A deployment affects the whole application.
+•	Scaling one component independently is difficult.
+•	A failure or resource-heavy workload can affect other modules if not isolated.
+3. What are microservices?
+Microservices are independently deployable services, usually organized around business capabilities.
+                       API Gateway
+                            |
+        +-------------------+-------------------+
+        |                   |                   |
+        v                   v                   v
+ Authentication        AI Request Service   Document Service
+        |                   |                   |
+        v                   v                   v
+   PostgreSQL            Model Router        Job Queue
+                            |                   |
+                            v                   v
+                       LLM Providers        Workers
+Each service may have its own deployment, scaling policy and data ownership.
+When should you split a service?
+Split when there is a clear operational or organizational reason, such as:
+•	Different scaling needs.
+•	Different reliability requirements.
+•	Separate ownership by teams.
+•	Independent release cycles.
+•	Different security boundaries.
+•	A resource-intensive workload, such as document ingestion.
+Do not split services just because the codebase has many files. Microservices introduce network failures, distributed tracing, deployment coordination and data consistency challenges.
+Interview answer
+I would begin with a modular monolith unless independent scaling, ownership or reliability requirements justify splitting services. I would first separate document processing into workers because it has a different workload from interactive API requests. I would extract other services incrementally, based on measurable bottlenecks and team boundaries.
+Part 2 – Multi-Tenant Architecture
+4. What is a tenant?
+A tenant is a customer or organization using a shared platform.
+For example:
+•	Tenant A: ABC Bank
+•	Tenant B: XYZ Insurance
+•	Tenant C: PQR Logistics
+Each tenant may have its own users, documents, requests, models, quotas and billing records.
+The platform must prevent one tenant from accessing another tenant's data.
+5. Three common tenant data models
+Model	How it works	Trade-off
+Shared database, shared tables	Tenant ID on each record	Efficient, but isolation must be enforced carefully
+Shared database, separate schema	Schema per tenant	More separation, more operational complexity
+Separate database per tenant	Dedicated database	Stronger isolation, higher operational cost
+A platform may use a hybrid model: most customers share infrastructure, while regulated or high-value customers receive dedicated databases or deployments.
+Shared-table example
+users
+-----
+id
+tenant_id
+email
+
+documents
+---------
+id
+tenant_id
+owner_user_id
+filename
+
+ai_requests
+-----------
+id
+tenant_id
+user_id
+model
+status
+Every tenant-owned record should include a tenant identifier or have a reliable relationship to one.
+6. Tenant context must come from trusted authentication
+A dangerous design is to trust a client-provided tenant ID:
+</>Python
+# Unsafe pattern: don't trust this as authorization.
+tenant_id = request.query_params["tenant_id"]
+
+
+Instead, derive the tenant context from the authenticated user and their verified membership.
+Conceptually:
+</>Python
+class TenantContext:
+    def __init__(self, tenant_id: int, user_id: int):
+        self.tenant_id = tenant_id
+        self.user_id = user_id
+
+A dependency can resolve that context:
+</>Python
+from fastapi import Depends, HTTPException, status
+
+from api.auth import get_current_user
+
+
+def get_tenant_context(
+    current_user=Depends(get_current_user)
+):
+    tenant_id = getattr(current_user, "tenant_id", None)
+
+    if tenant_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User is not associated with a tenant."
+        )
+
+    return TenantContext(
+        tenant_id=tenant_id,
+        user_id=current_user.id
+    )
+
+
+This is a learning example. Your existing user model may not yet have tenant_id; add it through a database migration before using this dependency. In a platform where users can belong to multiple tenants, resolve the selected tenant through a membership table and verify the membership server-side.
+7. Tenant-aware database queries
+Unsafe:
+</>Python
+request_record = db.query(AIRequestRecord).filter(
+    AIRequestRecord.id == request_id
+).first()
+
+Safer:
+</>Python
+request_record = db.query(AIRequestRecord).filter(
+    AIRequestRecord.id == request_id,
+    AIRequestRecord.tenant_id == tenant_context.tenant_id
+).first()
+
+
+The tenant condition should be part of the query itself—not a check that is easy to forget later.
+Important: Apply tenant authorization to all relevant resources: documents, jobs, request history, cached responses, vector search results and administrative operations.
+8. Tenant isolation layers
+A robust design uses multiple controls:
+Authenticated User
+        |
+        v
+Verify Tenant Membership
+        |
+        v
+Tenant-Scoped API
+        |
+        v
+Tenant-Scoped Database Queries
+        |
+        v
+Tenant-Filtered Vector Search
+        |
+        v
+Tenant-Scoped Cache
+        |
+        v
+Tenant-Aware Logs and Usage
+For your existing RAG project:
+•	Resolve tenant membership before retrieval.
+•	Filter vector records by tenant.
+•	Verify document ownership in PostgreSQL.
+•	Include tenant scope in cache keys.
+•	Test attempts to access another tenant's document or job.
+•	Avoid exposing sensitive tenant information in logs.
+Part 3 – API Gateway and Service-to-Service Communication
+9. What does an API gateway do?
+An API gateway is the entry point for client requests.
+It may handle:
+•	Authentication enforcement.
+•	Rate limiting.
+•	Request routing.
+•	TLS termination.
+•	Request size limits.
+•	API versioning.
+•	Basic request logging.
+It should not become the place where every business rule lives.
+Client
+  |
+  v
+API Gateway
+  |
+  +----> Authentication Service
+  |
+  +----> AI Request Service
+  |
+  +----> Document Service
+  |
+  +----> Usage Service
+Your FastAPI application can serve as the gateway in a small system. In a larger deployment, a dedicated gateway or ingress layer may sit in front of multiple services.
+10. Synchronous vs asynchronous communication
+Synchronous
+The caller waits for the response.
+Examples:
+•	Validate user access.
+•	Retrieve request history.
+•	Execute a short AI request.
+•	Check a model's health.
+Service A ---- request ----> Service B
+Service A <--- response ---- Service B
+Use synchronous communication when the caller needs the result immediately.
+Asynchronous
+The caller sends work and continues without waiting for completion.
+Examples:
+•	Document ingestion.
+•	Large embedding jobs.
+•	Batch evaluation.
+•	Usage aggregation.
+•	Long-running reports.
+API
+ |
+ v
+Queue
+ |
+ v
+Worker
+ |
+ v
+Process Job
+ |
+ v
+Persist Result
+Your Day 30 Celery implementation follows this pattern.
+Important distinction
+A FastAPI endpoint being declared async def does not automatically make a workflow asynchronous from the user's perspective. A request that awaits a long-running model call still keeps that HTTP request open.
+For long-running jobs, return a job ID and let the client poll or receive a completion event.
+Part 4 – Event-Driven Architecture
+11. What is an event?
+An event records that something happened.
+Examples:
+document.uploaded
+document.processing.completed
+ai_request.completed
+ai_request.failed
+usage.recorded
+An event is different from a command:
+•	Command: “Process this document.”
+•	Event: “This document was uploaded.”
+12. Event-driven AI platform
+                  Document API
+                      |
+                      v
+                 Object Storage
+                      |
+                      v
+               Document Uploaded
+                      |
+                      v
+                    Queue
+                      |
+                      v
+             Document Worker
+                      |
+            +---------+---------+
+            |                   |
+            v                   v
+       Vector Database      Job Database
+            |
+            v
+    document.processing.completed
+Events can trigger other workflows:
+•	Update document status.
+•	Notify the user.
+•	Record usage.
+•	Update analytics.
+•	Trigger an evaluation pipeline.
+13. Example event payload
+A queue message should contain a small reference to the work, not the full document.
+</>Python
+document_event = {
+    "event_id": "evt_123",
+    "event_type": "document.uploaded",
+    "tenant_id": 42,
+    "document_id": "doc_101",
+    "object_key": "tenant-42/doc-101/source.pdf",
+    "created_at": "2026-12-03T12:00:00Z"
+}
+
+
+Use object storage for the document itself. The worker retrieves it using the object key and an appropriately authorized storage client.
+14. Event delivery is not exactly-once
+Queues may redeliver messages. A worker may finish processing but fail before acknowledging the message.
+Therefore, design for at-least-once delivery and make processing idempotent.
+An idempotent operation can be safely repeated without creating duplicate effects.
+For document indexing, one approach is to use stable chunk IDs:
+document_id:chunk_index
+Then use an upsert-style operation where supported, rather than blindly creating a new vector record each time.
+For event handling, store processed event IDs or use a durable job state transition to prevent duplicate business effects.
+15. The database-to-queue consistency problem
+Consider:
+1.	API writes a job to PostgreSQL.
+2.	API commits the transaction.
+3.	API attempts to publish a queue message.
+4.	Redis is unavailable.
+The database now says the job is queued, but no worker received it.
+A production solution is the transactional outbox pattern:
+Single PostgreSQL Transaction
+   |
+   +-- Insert Job
+   |
+   +-- Insert Outbox Event
+   |
+   v
+Commit
+   |
+   v
+Outbox Publisher
+   |
+   v
+Queue
+   |
+   v
+Worker
+The job and outbox event are committed together. A separate publisher retries sending the event until it succeeds.
+This is especially relevant to your existing Celery document-processing workflow.
+Part 5 – Tenant-Level Usage, Quotas and Billing
+16. Why track usage per tenant?
+An enterprise AI platform needs to answer:
+•	Which tenant made the request?
+•	Which model was used?
+•	How many input and output tokens were consumed?
+•	What was the request status?
+•	Did the request exceed a quota?
+•	How much should the tenant be charged?
+A possible usage record:
+</>Python
+usage_record = {
+    "tenant_id": 42,
+    "request_id": "req_1001",
+    "provider": "openai",
+    "model": "configured-model-name",
+    "input_tokens": 1200,
+    "output_tokens": 350,
+    "status": "completed"
+}
+
+
+The model name is an example placeholder; use the model actually selected by your router.
+17. Usage and billing architecture
+AI Request
+    |
+    v
+Model Provider
+    |
+    v
+Response + Usage
+    |
+    v
+Usage Event
+    |
+    v
+Usage Ledger
+    |
+    +----> Quota Enforcement
+    |
+    +----> Billing Aggregation
+    |
+    +----> Tenant Dashboard
+Usage ledger
+A usage ledger is a durable record of usage events.
+Avoid relying only on a mutable total such as:
+tenant.total_tokens = tenant.total_tokens + request_tokens
+If the same event is processed twice, the total may be double-counted.
+Instead, persist individual usage events with a unique event or request identifier. Aggregate them into reporting tables or dashboards.
+Quota types
+Quota	Example
+Request quota	1,000 requests/day
+Token quota	2 million tokens/month
+Concurrency quota	10 simultaneous requests
+Document quota	5,000 documents
+Spend quota	Monthly spending limit
+Enforce quotas at the appropriate point in the request lifecycle.
+For example, a rate limit may be checked before calling the model, while final token usage is recorded after the response.
+Part 6 – Practical Implementation
+18. Add a tenant-aware usage schema
+Create:
+schemas/tenant_usage_schema.py
+</>Python
+from pydantic import BaseModel, Field
+
+
+class TenantUsageResponse(BaseModel):
+    tenant_id: int
+    request_count: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+
+This schema describes the response. It does not itself enforce tenant authorization.
+19. Design a tenant usage endpoint
+Add a route to your existing API router or create a new api/tenant_usage.py:
+</>Python
+from fastapi import APIRouter, Depends
+
+from schemas.tenant_usage_schema import TenantUsageResponse
+from services.tenant_service import get_tenant_context
+
+router = APIRouter(
+    prefix="/tenant",
+    tags=["Tenant Usage"]
+)
+
+
+@router.get(
+    "/usage",
+    response_model=TenantUsageResponse
+)
+def get_usage(
+    tenant_context=Depends(get_tenant_context)
+):
+    # TODO:
+    # 1. Query usage records scoped to tenant_context.tenant_id.
+    # 2. Aggregate request count and token totals.
+    # 3. Return the aggregate.
+    raise NotImplementedError(
+        "Connect this endpoint to your usage database query."
+    )
+
+
+This is intentionally a route skeleton: your current database model may not yet contain all tenant and usage fields. Do not register it as a working endpoint until the dependency and database query are implemented.
+Suggested database query logic
+Your usage aggregation should conceptually:
+1.	Filter by authenticated tenant ID.
+2.	Restrict to the requested time range.
+3.	Count completed and failed requests according to your reporting rules.
+4.	Sum input and output tokens.
+5.	Return zero values when no usage exists.
+For a production billing system, document whether failed, cancelled, retried and partially completed requests count toward billing.
+20. Add tenant-isolation tests
+Create:
+tests/test_tenant_isolation_design.py
+Start by writing test cases for these scenarios:
+1. Tenant A can retrieve its own document.
+2. Tenant A cannot retrieve Tenant B's document.
+3. Tenant A cannot retrieve Tenant B's job.
+4. Tenant A cannot read Tenant B's usage.
+5. A cache entry from Tenant A cannot be returned to Tenant B.
+6. A user cannot select a tenant they are not a member of.
+For each test, define the expected HTTP response and verify that no sensitive record is returned.
+Part 7 – Interview Practice
+21. Core questions
+Q1. When would you choose a modular monolith over microservices?
+When the system and team are small, requirements are still evolving, and independent scaling or deployment does not justify distributed-system complexity.
+Q2. What is a tenant?
+A customer or organization that uses a shared platform while requiring isolation of its data, users, configuration and usage.
+Q3. How do you prevent cross-tenant data leakage?
+Derive tenant context from verified identity and membership, enforce tenant-scoped database and vector queries, scope caches, validate object ownership and test cross-tenant access.
+Q4. Why use asynchronous processing for document ingestion?
+Ingestion can be long-running and resource-intensive. A queue allows immediate job acknowledgement, retries, durable status tracking and independent worker scaling.
+Q5. What is idempotency?
+The ability to repeat an operation without causing duplicate business effects.
+Q6. What is the transactional outbox pattern?
+A pattern that stores a business change and its corresponding event in the same database transaction. A separate publisher sends the event to the message broker.
+Q7. Why shouldn't you send entire documents through a queue?
+Large payloads increase broker load and complicate retries. Store documents in object storage and send a small, authorized object reference.
+Q8. What is the difference between an event and a command?
+A command requests an action. An event records that something has happened.
+22. Advanced questions
+Q9. How would you design tenant-level billing?
+Persist usage events with tenant, request, model and token details. Make event processing idempotent, aggregate usage over billing periods, and define rules for failures, retries and partial responses.
+Q10. How would you split your existing AI Platform Gateway into services?
+Start with clear modules and measure bottlenecks. Extract document processing first because it has different scaling and execution requirements. Consider separating model routing or usage tracking later when independent deployment or ownership provides a concrete benefit.
+Q11. What happens if a worker processes the same event twice?
+Use idempotent processing, stable identifiers, durable job states and duplicate-event detection. The system should not create duplicate document chunks or double-count usage.
+Q12. How do you keep tenant usage accurate if an event is redelivered?
+Use a unique usage event ID and a database uniqueness constraint or equivalent deduplication mechanism before aggregation.
+Part 8 – Day 40 Assignment
+Create:
+docs/DAY40_DISTRIBUTED_MULTI_TENANT_ARCHITECTURE.md
+Include:
+1.	Modular monolith vs microservices decision.
+2.	Tenant data model.
+3.	Tenant authentication and membership flow.
+4.	Tenant-scoped database and vector retrieval.
+5.	Synchronous vs asynchronous operations.
+6.	Document event payload.
+7.	Idempotency strategy.
+8.	Transactional outbox design.
+9.	Tenant usage ledger.
+10.	Tenant quotas and billing flow.
+Checklist
+Day 40 progress
+0%
+Document modular monolith vs microservices trade-offs
+Design tenant membership and context resolution
+Add tenant_id to the data model design
+Specify tenant-scoped database and vector queries
+Document the document-upload event
+Explain idempotent worker processing
+Describe the transactional outbox pattern
+Design tenant usage and quota records
+Write six tenant-isolation test cases
+Create the Day 40 architecture document
+0 of 10 tasks completed
+Day 40 – Knowledge Check
+1. What is a good reason to split a module into a microservice?
+It needs independent scaling or ownership			Correct
+Service boundaries should be justified by operational, scaling, reliability or team needs.
+2. Where should tenant identity come from for authorization?
+Verified authentication and membership context			Correct
+Client-provided tenant identifiers are not proof of authorization.
+3. Why should a document worker be idempotent?
+Queues may redeliver messages			Correct
+At-least-once delivery can cause repeated processing, so duplicate effects must be prevented.
+4. What does the transactional outbox pattern address?
+The gap between committing data and publishing an event			Correct
+The business record and outbox event are committed together, then published reliably.
+5. What should a document queue message usually contain?
+A small reference to the stored document and required metadata		Correct
+Store large documents in object storage and pass a reference through the queue.
+6. How can usage processing avoid double-counting a redelivered event?
+Use unique event IDs and deduplication		Correct
+A unique identifier and durable deduplication prevent duplicate usage effects.
+7. Which system should enforce tenant access to a document?
+Server-side authorization and tenant-scoped data access		Correct
+Authorization must be enforced outside the model and frontend.
+8. What is the main difference between a command and an event?
+A command requests an action; an event records something that happened		Correct
+Commands express intent; events represent facts that have occurred.
+Day 40 takeaway
+A production AI platform is not just a collection of model APIs. It is a distributed system with tenant identity, data isolation, asynchronous processing, event reliability and usage accounting.
+Your key design principle: Establish tenant identity and authorization at the platform boundary, then carry that trusted context through every database query, vector search, cache operation, job and usage record.
+Tomorrow – Day 41
+AI Platform Security, Governance and Data Protection
+We’ll focus on enterprise security architecture, prompt-injection defenses, data governance, auditability, privacy controls and secure AI operations.

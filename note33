@@ -1,0 +1,738 @@
+Production Observability, Distributed Tracing & OpenTelemetry
+45-Day AI Platform Interview Preparation
+Week 5 · Day 33
+Today's objective: Learn how to monitor, troubleshoot and trace an enterprise AI platform across FastAPI, PostgreSQL, Redis, Celery, ChromaDB and external LLM providers.
+You have already implemented application logging, Prometheus metrics, Redis caching, Celery background jobs and RAG. Today, we will connect these components into a production observability architecture.
+2. What is observability?
+Imagine a user submits a document through your AI Platform Gateway.
+The request passes through:
+1.	FastAPI receives the upload.
+2.	PostgreSQL stores the job.
+3.	Redis queues the task.
+4.	Celery picks up the job.
+5.	Document extraction runs.
+6.	OpenAI generates embeddings.
+7.	ChromaDB stores vectors.
+8.	RAG retrieves relevant chunks.
+9.	OpenAI generates the final answer.
+Suppose the entire process takes 25 seconds instead of the expected 5 seconds.
+How do you identify the bottleneck?
+You need observability.
+Observability is the ability to understand the internal behavior of a system using the data it produces.
+The three pillars
+1. Logs
+Records of events that happened inside your application.
+Example: Document processing failed for job 123.
+2. Metrics
+Numerical measurements collected over time.
+Example: API error rate = 2.5%.
+3. Traces
+Show the complete journey of a request across multiple services.
+Example: API → Redis → Celery → OpenAI → ChromaDB.
+Logs vs metrics vs traces
+Feature	Logs	Metrics	Traces
+Main purpose	Explain events	Measure performance	Follow requests
+Data format	Event records	Numbers	Spans
+Example	LLM timeout	LLM latency	Full request journey
+Best for	Debugging	Alerting	Root-cause analysis
+Interview answer: Logs tell us what happened, metrics tell us how the system is performing, and traces tell us where time was spent across distributed services.
+3. Understand distributed tracing
+Consider this request:
+POST /rag/ask
+A trace represents the complete request. Each operation within the request is represented by a span.
+ 
+https://www.wasilzafar.com/pages/series/system-design/system-design-monitoring-observability.html?utm_source=chatgpt.com
+
+Example trace:
+Trace ID: abc123
+
+POST /rag/ask                     4,500 ms
+ |
+ +-- JWT Authentication              5 ms
+ |
+ +-- Redis Rate Limiting              3 ms
+ |
+ +-- ChromaDB Retrieval             350 ms
+ |
+ +-- OpenAI Responses API          4,100 ms
+ |
+ +-- PostgreSQL Save                 42 ms
+This tells us that OpenAI is responsible for most of the latency.
+Without tracing, you might incorrectly spend time optimizing PostgreSQL or ChromaDB.
+Important terminology
+•	Trace ID: Identifies the complete request journey.
+•	Span ID: Identifies an individual operation.
+•	Parent span: The operation that initiated another operation.
+•	Child span: An operation performed within a parent operation.
+•	Context propagation: Passing trace information between services.
+A trace ID should remain associated with the same logical operation as it moves between services.
+4. Add structured logging to your project
+Plain logs:
+Request received
+Processing document
+Document completed
+Structured logs:
+</>JSON
+{
+  "event": "document_processing_completed",
+  "job_id": "job-123",
+  "user_id": 45,
+  "chunks_created": 12,
+  "duration_ms": 2300,
+  "status": "success"
+}
+
+
+Structured logs are easier to search, filter and analyze.
+Step 1: Install logging dependencies
+In your VS Code terminal:
+python -m pip install python-json-logger
+Step 2: Create config/logging_config.py
+</>Python
+import logging
+import os
+
+from logging.config import dictConfig
+from pythonjsonlogger.json import JsonFormatter
+
+
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+
+def setup_logging():
+
+    logging_config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+
+        "formatters": {
+            "json": {
+                "()": JsonFormatter,
+                "fmt": (
+                    "%(asctime)s "
+                    "%(levelname)s "
+                    "%(name)s "
+                    "%(message)s"
+                )
+            }
+        },
+
+        "handlers": {
+            "console": {
+                "class": "logging.StreamHandler",
+                "formatter": "json"
+            }
+        },
+
+        "root": {
+            "handlers": ["console"],
+            "level": LOG_LEVEL
+        }
+    }
+
+    dictConfig(logging_config)
+
+
+This configures JSON-formatted logging.
+Step 3: Initialize logging in main.py
+At the beginning of your existing main.py, add:
+</>Python
+from config.logging_config import setup_logging
+setup_logging()
+
+Preserve your existing FastAPI application, routers and lifespan.
+Step 4: Create services/monitoring_service.py
+</>Python
+import logging
+import time
+
+logger = logging.getLogger("ai_platform.monitoring")
+
+
+def log_operation(
+    operation: str,
+    status: str,
+    duration_ms: float,
+    user_id: int | None = None,
+    request_id: str | None = None
+):
+
+    logger.info(
+        "operation_completed",
+        extra={
+            "event": "operation_completed",
+            "operation": operation,
+            "status": status,
+            "duration_ms": round(duration_ms, 2),
+            "user_id": user_id,
+            "request_id": request_id
+        }
+    )
+
+
+def start_timer():
+
+    return time.perf_counter()
+
+
+def elapsed_ms(start_time):
+
+    return (
+        time.perf_counter() - start_time
+    ) * 1000
+
+
+Step 5: Use logging inside your LLM service
+In services/llm_service.py, add logging around your existing provider call.
+Example pattern:
+</>Python
+import logging
+
+from services.monitoring_service import (
+    start_timer,
+    elapsed_ms,
+    log_operation
+)
+
+logger = logging.getLogger(__name__)
+
+
+def generate_response(prompt):
+
+    start = start_timer()
+
+    try:
+
+        response = client.responses.create(
+            model=OPENAI_MODEL,
+            input=prompt,
+            max_output_tokens=800
+        )
+
+        duration = elapsed_ms(start)
+
+        log_operation(
+            operation="llm_generation",
+            status="success",
+            duration_ms=duration
+        )
+
+        return response
+
+    except Exception:
+
+        duration = elapsed_ms(start)
+
+        log_operation(
+            operation="llm_generation",
+            status="failure",
+            duration_ms=duration
+        )
+
+        logger.exception(
+            "LLM generation failed"
+        )
+
+        Raise
+
+
+This is an integration example. Adapt the call and return value to your existing llm_service.py; do not discard its current usage tracking, prompt instructions, model routing or response handling.
+Security note: Do not log prompts, API keys, authorization headers, JWTs or confidential document contents. Also avoid putting user IDs and request IDs into metric labels because they create excessive metric cardinality.
+5. Prometheus metrics
+You encountered Prometheus on Day 27. Today, we will use it more deeply.
+Prometheus collects numerical metrics from your application.
+Examples:
+•	Total API requests.
+•	Request duration.
+•	HTTP error counts.
+•	LLM provider latency.
+•	Token usage.
+•	Celery task failures.
+Step 1: Install the instrumentator
+python -m pip install prometheus-fastapi-instrumentator
+Step 2: Update main.py
+Inside your existing application initialization, add:
+</>Python
+from prometheus_fastapi_instrumentator import Instrumentator
+
+Instrumentator().instrument(app).expose(
+    app,
+    endpoint="/metrics"
+)
+
+
+Do not create a second app = FastAPI().
+Step 3: Test the metrics endpoint
+Start your API and open:
+http://127.0.0.1:8000/metrics
+You should see Prometheus metric output, including HTTP request and latency measurements.
+Important production consideration
+Do not expose /metrics publicly without protection.
+In production, restrict metrics access to the monitoring network, authenticated scraping system or private infrastructure.
+6. OpenTelemetry – distributed tracing
+Today's main practical implementation
+Prometheus measures system performance, but it does not provide the complete distributed request journey.
+For that, we use OpenTelemetry.
+OpenTelemetry is an open-source observability framework for collecting:
+•	Traces.
+•	Metrics.
+•	Logs.
+It can export telemetry to systems such as Jaeger, Grafana Tempo and other compatible backends.
+Step 1: Install dependencies
+python -m pip install opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp-proto-http opentelemetry-instrumentation-fastapi opentelemetry-instrumentation-sqlalchemy
+Step 2: Create config/telemetry_config.py
+</>Python
+import os
+
+from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor
+)
+
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+    OTLPSpanExporter
+)
+
+
+def setup_telemetry():
+
+    resource = Resource.create({
+        "service.name": "ai-platform-gateway",
+        "service.version": "1.0.0",
+        "deployment.environment": os.getenv(
+            "APP_ENV",
+            "development"
+        )
+    })
+
+    provider = TracerProvider(
+        resource=resource
+    )
+
+    endpoint = os.getenv(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+    )
+
+    if endpoint:
+
+        exporter = OTLPSpanExporter(
+            endpoint=endpoint
+        )
+
+        provider.add_span_processor(
+            BatchSpanProcessor(exporter)
+        )
+
+    trace.set_tracer_provider(provider)
+
+    return trace.get_tracer(
+        "ai-platform-gateway"
+    )
+
+
+The exporter endpoint is optional. If you don't configure it, the application can still create spans, but they will not be exported to an external tracing backend.
+Add this to .env when you configure an OTLP-compatible collector:
+</>env
+APP_ENV=development
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces
+
+Step 3: Instrument FastAPI
+In your existing main.py, add:
+</>Python
+from config.telemetry_config import setup_telemetry
+
+from opentelemetry.instrumentation.fastapi import (
+    FastAPIInstrumentor
+)
+
+tracer = setup_telemetry()
+
+FastAPIInstrumentor.instrument_app(app)
+
+
+Call instrument_app(app) once after creating your FastAPI application.
+Step 4: Create a custom span
+Create services/tracing_service.py:
+</>Python
+from opentelemetry import trace
+
+tracer = trace.get_tracer(
+    "ai-platform-gateway"
+)
+
+
+def add_trace_attributes(
+    span,
+    operation: str,
+    status: str
+):
+
+    span.set_attribute(
+        "ai.operation",
+        operation
+    )
+
+    span.set_attribute(
+        "ai.status",
+        status
+    )
+
+
+You can now trace individual operations.
+For example, in services/rag_service.py, wrap the existing retrieval call:
+</>Python
+from opentelemetry import trace
+
+tracer = trace.get_tracer(
+    "ai-platform-gateway"
+)
+
+
+def retrieve_with_trace(question, user_id, top_k):
+
+    with tracer.start_as_current_span(
+        "rag.vector_retrieval"
+    ) as span:
+
+        span.set_attribute(
+            "rag.top_k",
+            top_k
+        )
+
+        try:
+
+            results = search_document_chunks(
+                question=question,
+                user_id=user_id,
+                top_k=top_k
+            )
+
+            span.set_attribute(
+                "rag.retrieved_chunks",
+                len(results)
+            )
+
+            return results
+
+        except Exception as exc:
+
+            span.record_exception(exc)
+            span.set_status(
+                trace.Status(
+                    trace.StatusCode.ERROR
+                )
+            )
+
+            Raise
+
+
+This is an example wrapper around your existing retrieval function. Update the integration point to match the return format of your current search_document_chunks() implementation.
+Why this matters: You can now identify whether RAG retrieval, LLM generation or another operation is contributing to latency.
+7. Instrument PostgreSQL and Celery
+7.1 PostgreSQL tracing
+OpenTelemetry provides SQLAlchemy instrumentation.
+In your existing config/database.py, after creating the SQLAlchemy engine, add:
+</>Python
+from opentelemetry.instrumentation.sqlalchemy import (
+    SQLAlchemyInstrumentor
+)
+
+SQLAlchemyInstrumentor().instrument(
+    engine=engine
+)
+
+
+This instruments SQLAlchemy database operations.
+Use it once per engine. Avoid instrumenting repeatedly during application reloads or tests.
+7.2 Celery tracing
+Your Day 30 architecture separates API and Celery workers.
+This is important because traces need context propagation between processes.
+For a production Celery implementation, use OpenTelemetry's Celery instrumentation:
+python -m pip install opentelemetry-instrumentation-celery
+Then configure it in the worker initialization code:
+</>Python
+from opentelemetry.instrumentation.celery import (
+    CeleryInstrumentor
+)
+
+CeleryInstrumentor().instrument()
+
+
+For this integration, ensure the instrumentation is initialized once in the Celery worker process, not only in the FastAPI process.
+Important: Instrumentation support and propagation depend on the messaging configuration and package versions. Test that the producer's trace context reaches the worker before assuming you have an end-to-end distributed trace.
+8. AI-specific observability
+Traditional application monitoring is not sufficient for an AI platform.
+A FastAPI endpoint may return HTTP 200 while the generated answer is inaccurate or poorly grounded.
+You need AI-specific measurements.
+Recommended AI metrics
+Metric	What it measures
+llm_request_total	Total LLM calls
+llm_request_duration_seconds	LLM response time
+llm_token_usage_total	Tokens consumed
+llm_error_total	Provider failures
+embedding_duration_seconds	Embedding latency
+rag_retrieval_duration_seconds	Vector search time
+rag_retrieved_chunks	Number of retrieved chunks
+celery_task_duration_seconds	Background task duration
+celery_task_failure_total	Background task failures
+Example Prometheus custom metrics
+Create services/ai_metrics.py:
+</>Python
+from prometheus_client import Counter, Histogram, Gauge
+
+
+LLM_REQUESTS = Counter(
+    "llm_requests_total",
+    "Total number of LLM requests",
+    ["provider", "model", "status"]
+)
+
+
+LLM_LATENCY = Histogram(
+    "llm_request_duration_seconds",
+    "LLM request duration",
+    ["provider", "model"]
+)
+
+
+LLM_TOKENS = Counter(
+    "llm_tokens_total",
+    "Total LLM tokens consumed",
+    ["provider", "model", "token_type"]
+)
+
+
+RAG_RETRIEVAL_LATENCY = Histogram(
+    "rag_retrieval_duration_seconds",
+    "RAG retrieval duration"
+)
+
+
+CELERY_TASK_FAILURES = Counter(
+    "celery_task_failures_total",
+    "Total failed Celery tasks",
+    ["task_name"]
+)
+
+
+ACTIVE_WORKERS = Gauge(
+    "ai_platform_active_workers",
+    "Number of active AI workers"
+)
+
+
+Use these in the relevant service functions.
+For example, around an LLM call:
+</>Python
+import time
+
+from services.ai_metrics import (
+    LLM_REQUESTS,
+    LLM_LATENCY
+)
+
+
+start = time.perf_counter()
+
+try:
+
+    response = client.responses.create(
+        model=OPENAI_MODEL,
+        input=prompt
+    )
+
+    LLM_REQUESTS.labels(
+        provider="openai",
+        model=OPENAI_MODEL,
+        status="success"
+    ).inc()
+
+    return response
+
+except Exception:
+
+    LLM_REQUESTS.labels(
+        provider="openai",
+        model=OPENAI_MODEL,
+        status="failure"
+    ).inc()
+
+    raise
+
+finally:
+
+    LLM_LATENCY.labels(
+        provider="openai",
+        model=OPENAI_MODEL
+    ).observe(
+        time.perf_counter() - start
+    )
+
+
+This example can be adapted to your existing LLM function. Preserve its current timeout, retries, circuit breaker and token usage logic.
+Production considerations:
+•	Keep metric labels bounded, such as provider, model and status.
+•	Do not use prompt text, user IDs, document IDs or request IDs as metric labels.
+•	Avoid logging confidential inputs.
+•	Measure quality separately from infrastructure health.
+•	Token usage should be recorded from actual provider usage information rather than estimated from request length.
+9. Set up a monitoring dashboard
+ 
+https://grafana.com/products/cloud/logs/?utm_source=chatgpt.com
+
+A production AI platform should have dashboards for:
+Application health
+•	Requests per second.
+•	HTTP 4xx and 5xx responses.
+•	P50, P95 and P99 latency.
+LLM health
+•	Provider error rate.
+•	Model latency.
+•	Token usage.
+•	Retry count.
+•	Circuit breaker state.
+Infrastructure
+•	CPU and memory.
+•	PostgreSQL connections.
+•	Redis availability.
+•	Celery queue depth.
+•	Worker failures.
+RAG quality
+•	Retrieval latency.
+•	Retrieval relevance.
+•	Insufficient-context rate.
+•	Faithfulness evaluation.
+•	Source citation validity.
+Remember: a healthy Kubernetes Pod does not necessarily mean a healthy AI system.
+10. Production incident troubleshooting
+Imagine your AI platform starts experiencing slow responses.
+Example production incident
+Normal P95 latency
+2.0s
+Current P95 latency
+12.0s
+HTTP error rate
+8%
+LLM provider errors
+15%
+Your investigation sequence
+1.	Check Prometheus for latency and error-rate changes.
+2.	Identify slow requests using trace IDs.
+3.	Inspect LLM spans and provider error logs.
+4.	Check Redis, Celery queue depth and PostgreSQL health.
+5.	Apply mitigation: provider fallback, bounded retries, traffic controls or rollback as appropriate.
+6.	Verify that latency and error rates return to normal.
+Useful troubleshooting commands
+docker compose ps
+
+docker compose logs -f api
+
+docker compose logs -f worker
+
+docker compose logs -f redis
+
+docker stats
+Kubernetes:
+kubectl get pods
+
+kubectl top pods
+
+kubectl logs POD_NAME
+
+kubectl describe pod POD_NAME
+
+kubectl get services
+
+kubectl get endpointslices
+11. Day 33 interview preparation
+15 important questions
+Q1. What is observability?
+The ability to understand a system's internal behavior from its outputs, including logs, metrics and traces.
+Q2. What are the three pillars of observability?
+Logs, metrics and distributed traces.
+Q3. What is distributed tracing?
+Tracking a request as it moves across multiple services and operations.
+Q4. What is a trace ID?
+A unique identifier associated with a distributed request.
+Q5. What is a span?
+An individual timed operation within a trace.
+Q6. What is OpenTelemetry?
+An open-source framework for generating, collecting and exporting telemetry data.
+Q7. What is Prometheus?
+A monitoring and alerting toolkit that collects and stores time-series metrics.
+Q8. What is Grafana?
+A visualization and analytics platform that displays metrics and other observability data.
+Q9. What is P95 latency?
+The latency value below which 95% of measured requests complete.
+Q10. What is structured logging?
+Logging information in a consistent machine-readable format, such as JSON.
+Q11. How would you monitor an LLM API?
+Measure latency, request volume, token usage, errors, retries, rate limits and provider availability.
+Q12. How would you trace a RAG request?
+Create spans for authentication, retrieval, context preparation, LLM generation and persistence, and propagate trace context between services.
+Q13. What is context propagation?
+Passing trace context between services so their operations can be connected to the same distributed trace.
+Q14. How do you distinguish infrastructure health from AI quality?
+Infrastructure health measures availability and performance. AI quality measures relevance, faithfulness, grounding and answer correctness.
+Q15. How would you investigate a production latency increase?
+Use metrics to identify the problem, traces to locate the slow operation and logs to understand the underlying failure.
+12. Practical assignment
+Day 33 implementation tracker
+0/13
+Install python-json-logger and configure structured logging.
+Create config/logging_config.py.
+Add operation-level timing to the LLM service.
+Confirm the Prometheus /metrics endpoint works.
+Install OpenTelemetry packages.
+Create config/telemetry_config.py.
+Instrument the existing FastAPI application.
+Add a custom RAG retrieval span.
+Instrument SQLAlchemy once per engine.
+Initialize Celery tracing in the worker process.
+Add custom LLM and RAG metrics.
+Test the API and inspect its logs.
+Document a sample production incident and root-cause analysis.
+Reset checklist
+13. Day 33 assessment
+Answer these questions without looking at the lesson:
+1.	Explain the three pillars of observability.
+2.	What is the difference between a trace and a span?
+3.	Why is distributed tracing important in an AI platform?
+4.	How does OpenTelemetry work with Prometheus?
+5.	What is P95 latency?
+6.	How would you measure LLM latency?
+7.	How would you identify slow RAG retrieval?
+8.	How do you connect FastAPI traces with Celery worker traces?
+9.	Why should user IDs not be metric labels?
+10.	How would you investigate a sudden increase in token consumption?
+System design scenario
+Your AI Platform Gateway handles:
+•	500 concurrent users.
+•	3 FastAPI replicas.
+•	4 Celery workers.
+•	PostgreSQL.
+•	Redis.
+•	ChromaDB.
+•	External LLM APIs.
+Users report that document processing is taking longer than usual.
+Design an observability strategy covering:
+•	Application logs.
+•	Prometheus metrics.
+•	OpenTelemetry tracing.
+•	Celery queue monitoring.
+•	LLM provider monitoring.
+•	Alerting and incident investigation.
+14. What comes next?
+Day 34 – Production Deployment & Cloud Infrastructure
+ 
+You will learn:
+•	Cloud deployment architecture.
+•	Managed PostgreSQL and Redis.
+•	Object storage for document uploads.
+•	Load balancing and autoscaling.
+•	Production environment configuration.
+•	Deployment strategies and rollback.
+•	Cost and reliability considerations.
+Day 33 completion goal: Be able to explain how you would trace a single RAG request from FastAPI through vector retrieval and LLM generation, identify its performance bottleneck, and monitor the health of the entire platform.

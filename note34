@@ -1,0 +1,610 @@
+Production Cloud Deployment & Infrastructure Architecture
+45-Day AI Platform Interview Preparation
+Week 5 · Day 34
+Today's objective: Learn how to move your AI Platform Gateway from a local development environment into a production cloud architecture that can support multiple users, independent API and worker scaling, persistent storage, secure credentials and reliable deployments.
+You have already worked with Docker, Docker Compose, GitHub Actions, Kubernetes, PostgreSQL, Redis, Celery and OpenTelemetry. Today, we will connect these components into a practical cloud deployment strategy.
+2. Development vs production architecture
+Your local development environment probably looks like this:
+Windows 11
+   |
+   v
+VS Code
+   |
+   v
+FastAPI
+   |
+   +---- PostgreSQL
+   |
+   +---- Redis
+   |
+   +---- ChromaDB
+   |
+   +---- OpenAI API
+This works for development, but it is not sufficient for a production platform.
+For example:
+•	Your laptop may shut down.
+•	Local ChromaDB files may not be accessible to other replicas.
+•	A single API process may become overloaded.
+•	Uploaded files may disappear when a container is replaced.
+•	A worker crash may interrupt processing.
+•	A local .env file is not an appropriate production secrets strategy.
+Production architecture
+ 
+https://dev.to/elpic/building-production-rag-systems-with-postgresql-complete-implementation-guide-50gh?utm_source=chatgpt.com
+
+The architecture should separate application compute from persistent services.
+                     INTERNET
+                         |
+                         v
+                  Load Balancer
+                         |
+             +-----------+-----------+
+             |                       |
+             v                       v
+        FastAPI API 1           FastAPI API 2
+             |                       |
+             +-----------+-----------+
+                         |
+          +--------------+--------------+
+          |              |              |
+          v              v              v
+      PostgreSQL       Redis        Vector DB
+          |              |
+          |              v
+          |          Celery Queue
+          |              |
+          |              v
+          |        Celery Workers
+          |              |
+          |              v
+          |         Embeddings
+          |              |
+          +--------------+
+                         |
+                         v
+                   Object Storage
+                         |
+                         v
+                   External LLM
+The key principle is to make API servers stateless and keep durable data in managed or persistent services.
+3. Understand cloud infrastructure components
+3.1 Compute
+Compute is where your application code runs.
+Examples:
+•	Virtual machines.
+•	Docker containers.
+•	Kubernetes Pods.
+•	Managed container platforms.
+•	Serverless functions.
+For your AI Platform Gateway, you need two independent compute workloads:
+Workload	Responsibility
+FastAPI API	Receives and responds to HTTP requests
+Celery worker	Processes document extraction, chunking and embedding tasks
+Why separate them?
+Suppose users submit 1,000 documents in a short period. The API should continue accepting requests while workers process the backlog.
+You can scale workers without unnecessarily increasing the number of API replicas.
+3.2 Load balancer
+A load balancer distributes incoming requests across available application instances.
+ 
+https://medium.com/storm-reply/how-to-implement-mtls-on-your-workloads-in-aws-ed795867a78f
+Example:
+              User Requests
+                    |
+                    v
+              Load Balancer
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+        API 1     API 2     API 3
+Benefits:
+•	Better traffic distribution.
+•	Improved availability.
+•	Horizontal scaling.
+•	Health-based traffic routing.
+Interview question: What happens if API 2 becomes unhealthy?
+The load balancer should stop routing new requests to that instance after its health checks indicate that it is unavailable.
+4. Cloud networking fundamentals
+A production AI platform should not expose every component to the public internet.
+Understand these networking components:
+Component	Purpose
+VPC / VNet	Private cloud network
+Public subnet	Hosts internet-facing components
+Private subnet	Hosts internal application services
+Security group	Controls network traffic
+Firewall	Restricts allowed connections
+DNS	Resolves application domain names
+TLS	Encrypts communication
+Recommended network design
+ 
+https://aws.amazon.com.rproxy.goskope.com/blogs/architecture/use-a-city-planning-analogy-to-visualize-and-create-your-cloud-architecture/?utm_source=chatgpt.com
+
+A typical arrangement:
+Public network
+•	Application load balancer.
+•	Public HTTPS endpoint.
+Private application network
+•	FastAPI containers.
+•	Celery workers.
+Private data network
+•	PostgreSQL.
+•	Redis.
+•	Vector database.
+The PostgreSQL database should not be directly accessible from the public internet.
+Example traffic rules
+Source	Destination	Allowed port
+Internet	Load balancer	443
+Load balancer	FastAPI	8000
+FastAPI	PostgreSQL	5432
+FastAPI	Redis	6379
+Celery worker	Redis	6379
+Celery worker	PostgreSQL	5432
+These are example network rules, not instructions to expose those ports publicly.
+5. Managed database, Redis and vector storage
+This is one of the most important decisions in production AI architecture.
+5.1 PostgreSQL – durable application data
+Your PostgreSQL database stores:
+•	Users and authentication information.
+•	AI request history.
+•	Document job status.
+•	Token usage.
+•	Audit records.
+•	Application configuration.
+In production, prefer a managed PostgreSQL service rather than running the database inside an ordinary application container.
+Examples:
+•	AWS RDS for PostgreSQL.
+•	Azure Database for PostgreSQL.
+•	Google Cloud SQL for PostgreSQL.
+Managed database features commonly include automated backups, monitoring, maintenance and recovery options. The exact features depend on the service and configuration.
+Important architecture rule: API replicas and Celery workers should connect to the same logical application database.
+5.2 Redis – caching and task messaging
+You already use Redis for:
+•	Rate limiting.
+•	Caching.
+•	Celery message brokering.
+•	Celery result backend.
+In production, Redis should be deployed as a persistent, appropriately secured managed service or a carefully operated cluster.
+Examples:
+•	AWS ElastiCache.
+•	Azure Managed Redis.
+•	Google Cloud Managed Service for Redis.
+Separate your Redis responsibilities logically. For example:
+Redis database	Purpose
+DB 0	Celery broker
+DB 1	Celery result backend
+DB 2	Application cache
+DB 3	Rate limiting
+This is a logical separation, not a security boundary. Redis logical databases share the same server resources and access controls.
+5.3 Object storage – uploaded documents
+Your Day 30 implementation currently saves files to a local upload directory.
+That works on one machine, but creates problems when API and worker containers run on different instances.
+For example:
+API Container 1
+     |
+     v
+Local uploads/document.pdf
+
+Celery Worker 1
+     |
+     v
+Cannot find local document.pdf
+A better architecture uses object storage.
+  https://www.showoffer.io/learn/system-design/design-patterns/handling-large-blobs?utm_source=chatgpt.com
+
+Examples:
+•	AWS S3.
+•	Azure Blob Storage.
+•	Google Cloud Storage.
+Recommended workflow:
+1.	User requests a document upload.
+2.	FastAPI authenticates the user.
+3.	FastAPI creates an upload authorization or presigned URL.
+4.	The file is uploaded to object storage.
+5.	FastAPI creates a document job in PostgreSQL.
+6.	Celery receives the job ID and object key.
+7.	Worker downloads the document.
+8.	Worker extracts text, creates chunks and generates embeddings.
+9.	Worker indexes the chunks in the vector database.
+10.	PostgreSQL stores the completed job status.
+The Celery task should receive a small reference, such as a job ID or object key, rather than the entire PDF file.
+Security: Presigned URLs should have short expiry periods, restricted operations and appropriate object-level permissions. Validate uploaded content on the server, even when the file extension appears correct.
+5.4 Vector database
+Your current ChromaDB setup uses local persistence.
+That is useful for learning and single-instance development. However, multiple application replicas need a shared and reliable vector retrieval architecture.
+Possible choices:
+Technology	Typical use
+Managed Chroma deployment	Chroma-based vector retrieval
+Pinecone	Managed vector search
+Qdrant	Vector search and filtering
+Weaviate	Vector database
+PostgreSQL + pgvector	Relational and vector workloads
+ 
+https://snapcraft.io/qdrant-ui?utm_source=chatgpt.com
+
+For your project, the most important considerations are:
+•	Tenant filtering.
+•	Metadata filtering.
+•	Indexing performance.
+•	Backup and recovery.
+•	Search latency.
+•	Cost.
+•	Scalability.
+Do not simply mount the same ChromaDB local database directory into multiple independent writer processes and assume it is safe.
+6. Container deployment architecture
+You already created a Dockerfile and Docker Compose configuration on Day 22.
+Now understand how the same image is deployed in production.
+6.1 Separate API and worker containers
+Your Docker image can contain the application code and dependencies. The command determines which process starts.
+API container command:
+uvicorn main:app --host 0.0.0.0 --port 8000
+Celery worker command:
+celery -A tasks.celery_app:celery_app worker --loglevel=info --concurrency=2
+Both containers can use the same image while running different processes.
+6.2 Production environment variables
+Do not bake secrets into the image.
+Your API and worker need configuration such as:
+</>env
+APP_ENV=production
+OPENAI_API_KEY=managed_secret
+DATABASE_URL=managed_postgres_connection
+REDIS_URL=managed_redis_connection
+CELERY_BROKER_URL=managed_redis_connection
+CELERY_RESULT_BACKEND=managed_redis_connection
+OPENAI_TIMEOUT=30
+
+These values are illustrative placeholders. Inject the actual values through your cloud platform's secret-management mechanism.
+6.3 Example deployment topology
+Service	Initial deployment	Scaling signal
+FastAPI	2 replicas	CPU, request rate, latency
+Celery worker	2 replicas	Queue depth, task wait time
+PostgreSQL	Managed instance	Connections, storage, query latency
+Redis	Managed instance	Memory, throughput, latency
+Vector DB	Shared service	Query latency, index load
+Object storage	Managed bucket	Storage and request volume
+These are starting examples, not universal production sizing recommendations.
+7. Horizontal scaling and autoscaling
+Vertical scaling
+Increasing the resources of one instance.
+Example:
+API instance:
+2 CPU, 4 GB RAM
+
+       becomes
+
+API instance:
+4 CPU, 8 GB RAM
+Horizontal scaling
+Increasing the number of instances.
+Before:
+
+API 1
+
+
+After:
+
+API 1
+API 2
+API 3
+API 4
+Horizontal scaling is especially useful for stateless FastAPI services.
+How to scale Celery workers
+For your AI platform, worker scaling should consider:
+•	Number of queued tasks.
+•	Average task waiting time.
+•	Average processing duration.
+•	Worker failure rate.
+•	OpenAI provider quotas.
+•	PostgreSQL connection capacity.
+•	Vector database indexing capacity.
+Example:
+Queue depth = 10
+    |
+    v
+2 workers may be sufficient
+
+Queue depth = 1,000
+    |
+    v
+Consider adding workers
+But don't blindly increase workers. Too much concurrency can overwhelm your LLM provider, database connection pool or vector database.
+Interview question
+Why should API and worker scaling be independent?
+API servers handle short-lived HTTP requests, while workers execute longer-running jobs. Their resource usage and scaling signals are different. Independent scaling improves resource utilization and prevents background workloads from degrading API responsiveness.
+8. Deployment strategy – CI/CD to production
+Your Day 23 and Day 24 work already introduced GitHub Actions and Docker image publishing.
+Today's deployment pipeline connects those concepts.
+ 
+https://devopscube.com/docker-image-build-and-promotion-pipeline/?utm_source=chatgpt.com
+
+Recommended pipeline:
+Developer pushes code
+        |
+        v
+GitHub Repository
+        |
+        v
+GitHub Actions
+        |
+        v
+Install Dependencies
+        |
+        v
+Run Automated Tests
+        |
+        v
+Build Docker Image
+        |
+        v
+Push Image to Registry
+        |
+        v
+Deploy to Staging
+        |
+        v
+Smoke Tests
+        |
+        v
+Production Approval
+        |
+        v
+Deploy Production
+        |
+        v
+Health Verification
+Deployment environments
+Environment	Purpose
+Development	Local development and debugging
+Staging	Production-like validation
+Production	Actual users and workloads
+Use separate databases, credentials, storage buckets and provider configuration for each environment.
+Rollback
+Suppose version v1.4.0 introduces a bug.
+You should be able to redeploy the previous known-good image, for example v1.3.0.
+Use immutable image tags rather than relying only on latest.
+Remember: rolling back an application image does not automatically reverse database migrations or external data changes. Design database migrations to remain compatible across deployment versions.
+9. Cloud provider comparison
+For AI Platform Engineer interviews, understand the equivalent services across major cloud providers.
+Requirement	AWS	Azure	Google Cloud
+Container orchestration	EKS	AKS	GKE
+Container registry	ECR	ACR	Artifact Registry
+Managed PostgreSQL	RDS	Azure Database for PostgreSQL	Cloud SQL
+Object storage	S3	Blob Storage	Cloud Storage
+Secrets	Secrets Manager	Key Vault	Secret Manager
+Load balancing	ELB / ALB	Application Gateway	Cloud Load Balancing
+Monitoring	CloudWatch	Azure Monitor	Cloud Monitoring
+You don't need to master all three cloud providers immediately.
+For interviews, choose one cloud platform and understand its core services deeply. The architectural concepts transfer across providers.
+10. Apply today's architecture to AIPlatformGateway
+Here is the proposed production structure:
+AIPlatformGateway/
+│
+├── api/
+│   ├── auth.py
+│   ├── requests.py
+│   ├── documents.py
+│   ├── jobs.py
+│   ├── rag.py
+│   └── admin.py
+│
+├── config/
+│   ├── database.py
+│   ├── redis_config.py
+│   ├── llm_config.py
+│   ├── security.py
+│   ├── telemetry_config.py
+│   └── logging_config.py
+│
+├── models/
+│   ├── user_model.py
+│   ├── request_model.py
+│   └── job_model.py
+│
+├── services/
+│   ├── llm_service.py
+│   ├── rag_service.py
+│   ├── vector_store.py
+│   ├── embedding_service.py
+│   ├── document_processor.py
+│   └── storage_service.py
+│
+├── tasks/
+│   ├── celery_app.py
+│   └── document_tasks.py
+│
+├── tests/
+│
+├── deployment/
+│   ├── kubernetes/
+│   ├── monitoring/
+│   └── docker/
+│
+├── Dockerfile
+├── docker-compose.yml
+├── requirements.txt
+└── main.py
+New file: services/storage_service.py
+For now, implement an abstraction so the rest of your application doesn't depend directly on a specific storage provider.
+</>Python
+from abc import ABC, abstractmethod
+
+
+class ObjectStorage(ABC):
+
+    @abstractmethod
+    def upload_file(
+        self,
+        file_bytes: bytes,
+        object_key: str,
+        content_type: str
+    ):
+        pass
+
+    @abstractmethod
+    def download_file(
+        self,
+        object_key: str
+    ) -> bytes:
+        pass
+
+    @abstractmethod
+    def delete_file(
+        self,
+        object_key: str
+    ):
+        Pass
+
+
+This is an interface, not yet a working cloud-storage implementation.
+Your next step would be to implement it using an S3-compatible client or another cloud provider's SDK.
+Why use an abstraction?
+Today you may use AWS S3. Later you may switch to Azure Blob Storage.
+Your document processing service should not need to know the provider-specific details.
+It should simply call:
+</>Python
+file_bytes = storage.download_file(
+    object_key
+)
+
+The storage implementation handles the actual cloud operation.
+11. Production reliability and disaster recovery
+Cloud deployment is not complete until you plan for failures.
+11.1 Backup strategy
+Component	Backup / recovery approach
+PostgreSQL	Automated backups and point-in-time recovery
+Object storage	Versioning and lifecycle policies
+Vector database	Snapshot or supported backup mechanism
+Redis	Persistence or reconstruction strategy, depending on workload
+Docker images	Retain immutable release versions
+Application configuration	Version-controlled non-secret configuration
+Do not assume Redis cache data and Celery messages have identical durability requirements. Define what must survive a Redis outage and how jobs are recovered.
+11.2 Recovery terminology
+•	RPO (Recovery Point Objective): How much data loss, measured in time, is acceptable.
+•	RTO (Recovery Time Objective): How long the service can remain unavailable before recovery.
+Example:
+Parameter	Target
+RPO	15 minutes
+RTO	1 hour
+These are hypothetical business targets. Your actual targets depend on service criticality and cost.
+11.3 Failure scenarios
+Failure	Recommended response
+API instance crashes	Load balancer routes traffic to healthy replicas
+Worker crashes	Queue redelivery and idempotent task processing
+PostgreSQL unavailable	Controlled degradation and recovery
+Redis unavailable	Fail safely for dependent operations
+LLM provider unavailable	Bounded retries, fallback or controlled error
+Object storage unavailable	Retry transient failures and preserve job state
+A particularly important point for your AI platform: document processing should be idempotent. If a worker retries a job, it should not create duplicate chunks or duplicate business records.
+12. Cloud deployment design exercise
+Consider this scenario:
+Your AI platform has 10,000 registered users and 500 concurrent users.
+Users can:
+•	Submit AI questions.
+•	Upload PDF and DOCX files.
+•	Search documents using RAG.
+•	View processing history.
+•	Monitor token consumption.
+Design the infrastructure.
+Suggested initial architecture
+Internet / HTTPS
+User requests
+Load Balancer
+FastAPI
+3
+Initial replicas
+Celery
+4
+Initial workers
+PostgreSQL
+Users, jobs, usage
+Redis
+Cache, queue, limits
+Object storage
+PDF and DOCX files
+Vector database
+Embeddings and retrieval
+External LLM Provider
+Responses and embeddings
+Questions to answer
+1.	Why do we need a load balancer?
+2.	Why are FastAPI and Celery deployed independently?
+3.	Why should PostgreSQL be managed?
+4.	Why is object storage better than a container's local filesystem?
+5.	How do you prevent tenant data leakage?
+6.	How would you scale workers if the queue reaches 5,000 tasks?
+7.	What happens if the LLM provider becomes unavailable?
+8.	How would you recover from accidental document deletion?
+13. Day 34 interview preparation
+15 important questions
+Q1. What is cloud computing?
+Delivering computing resources such as servers, storage, databases and networking through cloud infrastructure.
+Q2. What is the difference between vertical and horizontal scaling?
+Vertical scaling increases resources on an existing instance. Horizontal scaling adds more instances.
+Q3. What is a load balancer?
+A service that distributes incoming traffic across multiple application instances.
+Q4. What is a VPC?
+A logically isolated private network within a cloud environment.
+Q5. Why do we use private subnets?
+To keep internal services such as databases and workers inaccessible directly from the public internet.
+Q6. What is managed PostgreSQL?
+A cloud-hosted PostgreSQL service where the provider manages some database operations, depending on the service and configuration.
+Q7. What is object storage?
+A storage service that stores files as objects, commonly used for PDFs, images, videos and backups.
+Q8. Why shouldn't uploaded files be stored only inside Docker containers?
+Containers are replaceable and their local filesystems are not a reliable shared storage layer across multiple instances.
+Q9. What is autoscaling?
+Automatically increasing or decreasing compute capacity based on predefined signals.
+Q10. What is the difference between a container registry and a container runtime?
+A registry stores container images; a runtime executes containers.
+Q11. What is a deployment rollback?
+Restoring an earlier known-good application release after a failed deployment.
+Q12. What is RPO?
+The maximum acceptable data-loss window after a failure.
+Q13. What is RTO?
+The target time within which a service should be restored.
+Q14. How would you scale a document-processing system?
+Use a queue, independently scalable Celery workers, shared object storage, idempotent processing and autoscaling based on queue depth and task latency.
+Q15. How would you deploy an enterprise AI platform?
+Use containerized stateless API services behind a load balancer, independently scaled background workers, managed PostgreSQL and Redis, shared vector storage, object storage, centralized secrets, CI/CD and observability.
+14. Practical assignment – Day 34
+Implementation tracker
+0/12 completed
+Draw the production architecture for AIPlatformGateway.
+Separate API and Celery worker deployment responsibilities.
+Document the public and private network boundaries.
+Choose a managed PostgreSQL strategy.
+Choose a managed Redis strategy.
+Design object storage for uploaded documents.
+Define a shared vector database architecture.
+Create a storage abstraction in services/storage_service.py.
+Define development, staging and production configurations.
+Document API and worker autoscaling signals.
+Design backup, RPO and RTO requirements.
+Document CI/CD deployment and rollback steps.
+Reset checklist
+15. Day 34 assessment
+Try answering without referring to the lesson.
+1.	Design a cloud architecture for 500 concurrent AI users.
+2.	Explain why FastAPI and Celery should run separately.
+3.	Explain the difference between managed PostgreSQL and containerized PostgreSQL.
+4.	How would you make document uploads accessible to multiple workers?
+5.	How would you prevent direct internet access to your database?
+6.	Explain horizontal scaling with an AI platform example.
+7.	What metrics would trigger worker autoscaling?
+8.	What is the role of a container registry?
+9.	How would you roll back a faulty deployment?
+10.	Explain RPO and RTO with examples.
+16. What comes next?
+Day 35 – Production Readiness & SRE
+ 
+https://www.datadoghq.com/product/service-level-objectives/?utm_source=chatgpt.com
+
+Topics:
+•	SLI, SLO and SLA.
+•	Error budgets.
+•	Production incident management.
+•	Capacity planning.
+•	Reliability testing.
+•	Disaster recovery.
+•	Production readiness reviews.
+•	Enterprise AI platform operational maturity.
+Day 34 completion goal: Be able to explain how you would deploy your FastAPI + PostgreSQL + Redis + Celery + RAG platform into a cloud environment, scale it independently, protect its data and recover from infrastructure failures.

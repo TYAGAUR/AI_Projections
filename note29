@@ -1,0 +1,835 @@
+Redis, Caching & Distributed Rate Limiting
+Day 29 of 45
+Advanced Infrastructure & Reliability
+Today we begin the next phase of your AI Platform Engineer preparation: production reliability and performance engineering.
+In Days 1–28, you built the foundations of an AI platform using Python, FastAPI, PostgreSQL, LLM APIs, RAG, Docker and Kubernetes.
+Now we will focus on making that platform faster, more reliable and safer under heavy traffic.
+Today's objective: Implement Redis caching and distributed rate limiting in your existing AI Platform Gateway.
+2. Why does an AI platform need Redis?
+Imagine your AI Platform Gateway serves 10,000 registered users.
+Users repeatedly ask:
+•	What is our annual leave policy?
+•	Summarize this document.
+•	What are the key skills required for a Python developer?
+•	Explain the difference between RAG and fine-tuning.
+Without caching, repeated requests may trigger:
+1.	FastAPI request processing.
+2.	PostgreSQL queries.
+3.	Vector database searches.
+4.	Embedding API calls.
+5.	LLM API calls.
+This increases response time and can increase API costs.
+Redis can store frequently accessed results in memory so that a repeated request can be served without repeating expensive operations.
+Without caching
+User request
+FastAPI
+Database + Vector Search + LLM
+Response
+With Redis caching
+User request
+FastAPI
+Redis cache lookup
+Cache hit
+Return cached response
+Cache miss
+Call services and store result
+What is Redis?
+In-memory data store
+ 
+https://designgurus.substack.com/p/system-design-fundamentals-exploring?utm_source=chatgpt.com
+
+Redis is an in-memory data store that supports key-value data, expiration, counters, lists, sets, streams and other data structures.
+Common AI platform use cases:
+Use case	Redis application
+API response caching	Store repeated responses
+Rate limiting	Count requests per user
+Session management	Store temporary session data
+Background processing	Support queues and task systems
+Distributed locks	Coordinate work across processes
+Semantic cache	Reuse suitable prior AI responses
+Important distinction: Redis is not a replacement for PostgreSQL. PostgreSQL remains your durable relational database; Redis handles fast, temporary or coordination-oriented workloads.
+3. Redis concepts you must understand
+3.1 Key-value storage
+Example:
+Key: user:101:name
+Value: Gaurav
+Another example:
+Key: ai:cache:python-definition
+Value: Python is a programming language...
+3.2 Expiration / TTL
+TTL means Time To Live.
+For example:
+Key: ai:cache:python-definition
+TTL: 300 seconds
+Redis automatically expires the key after five minutes.
+This prevents old information from remaining in the cache indefinitely.
+3.3 Cache hit and cache miss
+•	Cache hit: requested data exists in Redis and has not expired.
+•	Cache miss: requested data is not available, so the application retrieves or generates it.
+3.4 Cache invalidation
+Suppose a company changes its leave policy.
+The cached old policy must not continue to be served.
+You can handle this through:
+•	TTL expiration.
+•	Deleting relevant cache keys after updates.
+•	Versioning cache keys.
+•	Event-driven invalidation.
+For AI document systems, cache keys should also account for user/tenant permissions and document versions.
+4. Set up Redis in your project
+We will add Redis to your existing AIPlatformGateway project.
+Step 1: Install the Redis Python package
+Open the VS Code terminal:
+python -m pip install redis
+Update requirements.txt with:
+redis
+Redis server and the Python Redis package are different things:
+•	Redis server stores the data.
+•	Python redis package lets FastAPI communicate with Redis.
+Step 2: Add Redis to Docker Compose
+If you already have a docker-compose.yml, add this service under services:. Keep your existing API and database configuration.
+</>YAML
+  redis:
+    image: redis:7-alpine
+    container_name: ai-platform-redis
+    restart: unless-stopped
+
+    command: redis-server --appendonly yes
+
+    ports:
+      - "6379:6379"
+
+    volumes:
+      - redis_data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+Add this under the top-level volumes: section, alongside your existing PostgreSQL volume:
+</>YAML
+  redis_data:
+
+Your Compose structure should now look like:
+services:
+  api:
+    ...
+  db:
+    ...
+  redis:
+    ...
+
+volumes:
+  postgres_data:
+  redis_data:
+If the API depends on Redis during startup, you can add a Redis health dependency to its existing depends_on section:
+</>YAML
+      redis:
+        condition: service_healthy
+
+For local development, start the services:
+docker compose up -d
+Check:
+docker compose ps
+Check Redis:
+docker exec -it ai-platform-redis redis-cli ping
+Expected response:
+PONG
+Step 3: Configure the Redis connection
+Add these variables to your .env file:
+</>env
+REDIS_URL=redis://localhost:6379/0
+REDIS_CACHE_TTL=300
+
+For Docker Compose, the API container must use the service hostname:
+</>env
+REDIS_URL=redis://redis:6379/0
+
+Do not use localhost from inside the API container to reach the Redis container.
+For the exercises below, use the Compose hostname in the API container and the localhost URL when running FastAPI directly on your Windows machine.
+Step 4: Update the project structure
+Create the following file:
+AIPlatformGateway/
+│
+├── config/
+│   ├── database.py
+│   └── redis_config.py          NEW
+│
+├── services/
+│   ├── llm_service.py
+│   ├── rag_service.py
+│   └── cache_service.py         NEW
+│
+├── api/
+│   └── cache.py                 NEW
+│
+├── main.py
+├── requirements.txt
+└── .env
+
+5. Connect FastAPI to Redis
+File 1: config/redis_config.py
+Create this file and add the complete code:
+</>Python
+
+import os
+
+from dotenv import load_dotenv
+from redis.asyncio import Redis
+
+load_dotenv()
+
+REDIS_URL = os.getenv(
+    "REDIS_URL",
+    "redis://localhost:6379/0"
+)
+
+redis_client = Redis.from_url(
+    REDIS_URL,
+    decode_responses=True,
+    socket_connect_timeout=3,
+    socket_timeout=3,
+    health_check_interval=30
+)
+
+
+async def check_redis_connection():
+    """Check whether Redis is reachable."""
+    return await redis_client.ping()
+
+
+async def close_redis_connection():
+    """Close the Redis connection pool."""
+    await redis_client.aclose()
+
+Understand the code:
+•	Redis.from_url() creates an asynchronous Redis client.
+•	decode_responses=True returns strings instead of bytes.
+•	socket_connect_timeout limits connection establishment time.
+•	socket_timeout limits waiting for a Redis response.
+•	ping() checks whether Redis is reachable.
+•	aclose() closes the connection pool.
+File 2: services/cache_service.py
+This file contains reusable caching operations.
+</>Python
+
+import json
+import logging
+
+from redis.exceptions import RedisError
+
+from config.redis_config import redis_client
+
+logger = logging.getLogger(__name__)
+
+
+async def get_cache(key: str):
+    """Retrieve a JSON value from Redis."""
+
+    try:
+        cached_value = await redis_client.get(key)
+
+        if cached_value is None:
+            return None
+
+        return json.loads(cached_value)
+
+    except (RedisError, json.JSONDecodeError):
+        logger.exception("Redis cache read failed")
+        return None
+
+
+async def set_cache(
+    key: str,
+    value: dict,
+    ttl: int = 300
+):
+    """Store a JSON value with expiration."""
+
+    try:
+        serialized_value = json.dumps(value)
+
+        await redis_client.set(
+            key,
+            serialized_value,
+            ex=ttl
+        )
+
+        return True
+
+    except (RedisError, TypeError, ValueError):
+        logger.exception("Redis cache write failed")
+        return False
+
+
+async def delete_cache(key: str):
+    """Delete a cache entry."""
+
+    try:
+        await redis_client.delete(key)
+        return True
+
+    except RedisError:
+        logger.exception("Redis cache deletion failed")
+        return False
+
+Notice something important: if Redis fails, the cache read returns None, allowing the application to continue with its normal data retrieval or generation path.
+That is called a cache-fallback strategy.
+This code intentionally does not cache arbitrary sensitive responses automatically. Cache only data that is safe to reuse.
+File 3: api/cache.py
+We will create two demonstration endpoints:
+•	GET /cache/demo/{item_id} – checks Redis and returns cached data or generates demo data.
+•	DELETE /cache/demo/{item_id} – removes the cached value.
+</>Python
+
+from fastapi import APIRouter
+
+from services.cache_service import (
+    get_cache,
+    set_cache,
+    delete_cache
+)
+
+router = APIRouter(
+    prefix="/cache",
+    tags=["Redis Cache"]
+)
+
+
+@router.get("/demo/{item_id}")
+async def get_demo_item(item_id: int):
+
+    cache_key = f"demo:item:{item_id}"
+
+    # Step 1: Check Redis
+    cached_data = await get_cache(cache_key)
+
+    if cached_data is not None:
+        return {
+            "source": "redis_cache",
+            "data": cached_data
+        }
+
+    # Step 2: Simulate fetching data
+    item_data = {
+        "item_id": item_id,
+        "name": f"AI Platform Item {item_id}",
+        "description": "Sample cached platform data"
+    }
+
+    # Step 3: Store in Redis for five minutes
+    await set_cache(
+        key=cache_key,
+        value=item_data,
+        ttl=300
+    )
+
+    return {
+        "source": "database_or_service",
+        "data": item_data
+    }
+
+
+@router.delete("/demo/{item_id}")
+async def remove_demo_item(item_id: int):
+
+    cache_key = f"demo:item:{item_id}"
+
+    deleted = await delete_cache(cache_key)
+
+    return {
+        "message": "Cache deletion attempted",
+        "success": deleted
+    }
+
+
+This endpoint uses simulated data so that you can learn Redis without changing your existing PostgreSQL models or CRUD endpoints.
+File 4: Update your existing main.py
+Do not replace your existing main.py. Keep all current routers, database configuration and lifespan logic.
+Add these imports:
+</>Python
+from config.redis_config import (
+    check_redis_connection,
+    close_redis_connection
+)
+
+from api.cache import router as cache_router
+
+Inside your existing lifespan function, add the Redis connection check and cleanup.
+For example, if your current application uses asynccontextmanager:
+</>Python
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    # Keep your existing database startup logic here.
+
+    try:
+        await check_redis_connection()
+        print("Redis connection successful")
+    except Exception as exc:
+        print(f"Redis is unavailable: {exc}")
+
+    yield
+
+    # Keep your existing database cleanup logic here.
+
+    await close_redis_connection()
+
+If you already have an app = FastAPI(...) and lifespan function, modify those existing sections rather than creating duplicate application instances.
+Reliability note: This example allows the app to start when Redis is unavailable, because the cache is optional. For expensive AI endpoints, the rate-limiting dependency we build next will use a stricter failure policy.
+6. Test Redis caching
+Start the application.
+If running through Docker Compose:
+docker compose up --build -d
+If running FastAPI directly on Windows, use the local Redis URL and start your existing Uvicorn application.
+Open:
+http://localhost:8000/docs
+Find the Redis Cache section.
+Test 1: First request
+Call:
+GET /cache/demo/101
+Expected response:
+</>JSON
+{
+  "source": "database_or_service",
+  "data": {
+    "item_id": 101,
+    "name": "AI Platform Item 101",
+    "description": "Sample cached platform data"
+  }
+}
+
+Test 2: Second request
+Call the same endpoint again:
+GET /cache/demo/101
+Expected response:
+</>JSON
+{
+  "source": "redis_cache",
+  "data": {
+    "item_id": 101,
+    "name": "AI Platform Item 101",
+    "description": "Sample cached platform data"
+  }
+}
+
+Cache hit
+The second request retrieves the stored value from Redis.
+Test 3: Delete the cache
+Call:
+DELETE /cache/demo/101
+Then call the GET endpoint again. It should return the simulated source response and repopulate the cache.
+Test 4: Inspect Redis directly
+Run:
+docker exec -it ai-platform-redis redis-cli
+Then execute:
+</>redis
+KEYS *
+You should see:
+demo:item:101
+Inspect its remaining TTL:
+TTL demo:item:101
+Inspect its contents:
+</>redis
+GET demo:item:101
+</>redis
+Exit:
+</>redis
+EXIT
+In production, avoid using KEYS * on a large Redis database; use SCAN for incremental inspection.
+7. Distributed rate limiting with Redis
+Caching improves performance. Rate limiting protects your platform from excessive requests.
+Imagine one user sends 500 requests in one minute to your AI API.
+Without rate limiting, this could:
+•	Consume excessive OpenAI tokens.
+•	Increase API costs.
+•	Exhaust database connections.
+•	Increase application latency.
+•	Affect other users.
+7.1 What is rate limiting?
+Rate limiting restricts how many requests a user or client can make within a specified time window.
+Example policy:
+API	Limit	Time window
+General AI requests	20	1 minute
+RAG questions	10	1 minute
+Document uploads	5	1 minute
+Authentication attempts	5	1 minute
+These are example learning limits, not universal production values.
+7.2 Why use Redis for distributed rate limiting?
+Suppose Kubernetes runs three API replicas.
+User – 101
+Requests distributed across API replicas
+API Pod 1
+8 requests
+API Pod 2
+7 requests
+API Pod 3
+6 requests
+Shared Redis counter
+21
+Requests from the same user in the current window
+20-request limit exceeded
+If each API Pod maintains its own in-memory counter, it cannot accurately enforce a shared user limit across all replicas.
+Redis solves this by maintaining a shared counter.
+7.3 Fixed-window algorithm
+For this exercise, we will implement a fixed-window rate limiter.
+Example:
+•	Maximum requests: 20.
+•	Time window: 60 seconds.
+•	Redis counts requests for each user.
+•	The counter expires after the time window.
+•	Requests beyond the limit receive HTTP 429.
+Redis commands involved:
+</>redis
+INCR rate:user:101
+EXPIRE rate:user:101 60
+However, executing INCR and EXPIRE as separate commands can create a race condition if the application crashes between them.
+We will use a Redis Lua script to perform the counter increment and expiration atomically.
+File 5: services/rate_limit_service.py
+Create this file:
+</>Python
+
+import math
+
+from fastapi import Depends, HTTPException, Response
+from redis.exceptions import RedisError
+
+from config.redis_config import redis_client
+from api.auth import get_current_user
+
+
+# Redis executes this script atomically.
+RATE_LIMIT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+
+if count == 1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+
+local ttl = redis.call('PTTL', KEYS[1])
+
+return {count, ttl}
+"""
+
+
+def create_user_rate_limiter(
+    limit: int = 20,
+    window_seconds: int = 60
+):
+    if limit < 1 or window_seconds < 1:
+        raise ValueError("Rate limit and window must be positive")
+
+    async def rate_limit(
+        response: Response,
+        current_user=Depends(get_current_user)
+    ):
+        key = f"rate_limit:user:{current_user.id}"
+
+        try:
+            result = await redis_client.eval(
+                RATE_LIMIT_SCRIPT,
+                1,
+                key,
+                window_seconds * 1000
+            )
+
+            request_count = int(result[0])
+            remaining_ms = int(result[1])
+
+            remaining = max(0, limit - request_count)
+
+            response.headers["X-RateLimit-Limit"] = str(limit)
+            response.headers["X-RateLimit-Remaining"] = str(
+                remaining
+            )
+
+            if request_count > limit:
+                retry_after = max(
+                    1,
+                    math.ceil(remaining_ms / 1000)
+                )
+
+                response.headers["Retry-After"] = str(
+                    retry_after
+                )
+
+                raise HTTPException(
+                    status_code=429,
+                    detail="Rate limit exceeded. Try again later.",
+                    headers={
+                        "Retry-After": str(retry_after)
+                    }
+                )
+
+        except RedisError:
+            # Fail closed for this protected, expensive operation.
+            raise HTTPException(
+                status_code=503,
+                detail="Rate limiting service is temporarily unavailable."
+            )
+
+    return rate_limit
+
+Understand the implementation:
+•	create_user_rate_limiter() creates a reusable dependency.
+•	The Redis key contains the authenticated user's ID.
+•	The Lua script increments the counter and sets its expiry atomically on the first request.
+•	request_count is compared with the allowed limit.
+•	HTTP 429 means Too Many Requests.
+•	HTTP 503 means the rate-limiting service is unavailable.
+We use the authenticated user ID rather than trusting a user ID sent in a request body.
+7.4 Apply rate limiting to your AI API
+Open your existing api/requests.py file.
+Add these imports:
+</>Python
+from fastapi import Depends
+
+from services.rate_limit_service import (
+    create_user_rate_limiter
+)
+
+Find your existing POST endpoint for creating AI requests.
+For example, if your route currently looks like:
+</>Python
+@router.post("/")
+async def create_request(...):
+    ...
+
+Update its decorator:
+</>Python
+@router.post(
+    "/",
+    dependencies=[
+        Depends(
+            create_user_rate_limiter(
+                limit=20,
+                window_seconds=60
+            )
+        )
+    ]
+)
+async def create_request(...):
+    ...
+
+Keep your existing endpoint function body and other authentication dependencies.
+You can also apply a stricter limit to your RAG endpoint in api/rag.py:
+</>Python
+@router.post(
+    "/ask",
+    dependencies=[
+        Depends(
+            create_user_rate_limiter(
+                limit=10,
+                window_seconds=60
+            )
+        )
+    ]
+)
+async def ask_question(...):
+    ...
+
+If your existing router already defines /ask or uses a different route path, retain its current path and only add the dependencies argument.
+Production considerations:
+•	This is a fixed-window limiter, not a sliding-window limiter or token bucket.
+•	Fixed windows can permit bursts around window boundaries.
+•	For more advanced traffic control, consider token-bucket or sliding-window algorithms.
+•	Use separate keys for different API policies so general requests and RAG requests do not unintentionally share counters.
+•	Decide whether each operation should fail open or fail closed when Redis is unavailable. For expensive AI operations, failing closed can protect provider costs, but it reduces availability.
+•	Add an API gateway or edge-level rate limit for protection before traffic reaches FastAPI.
+8. Test distributed rate limiting
+Restart your application after making the changes:
+docker compose up --build -d
+Open:
+http://localhost:8000/docs
+Authenticate through the existing /auth/token endpoint and authorize Swagger with your access token.
+Test 1: Send requests below the limit
+Send 5 requests to your protected AI endpoint.
+Expected:
+•	Requests succeed, subject to your existing endpoint logic.
+•	The response includes X-RateLimit-Limit: 20.
+•	Remaining count decreases with each request.
+Test 2: Exceed the limit
+Send 21 requests within the same 60-second window.
+Expected for the 21st request:
+HTTP 429
+</>JSON
+{
+  "detail": "Rate limit exceeded. Try again later."
+}
+
+You should also receive a Retry-After header.
+Test 3: Check Redis counter
+Run:
+docker exec -it ai-platform-redis redis-cli
+Execute:
+</>redis
+SCAN 0 MATCH rate_limit:* COUNT 100
+Inspect the counter using the actual key returned:
+</>redis
+GET rate_limit:user:101
+Check its expiry:
+</>redis
+TTL rate_limit:user:101
+Exit:
+</>redis
+EXIT
+Test 4: Understand multi-replica behavior
+Imagine the same user sends requests to three API Pods.
+Because all three use the same Redis instance and the same user-based counter, the rate limit applies across all replicas.
+This is the key difference between distributed and in-memory rate limiting.
+9. Apply caching to your existing RAG architecture
+You now have two important capabilities:
+1.	Redis response caching.
+2.	Redis distributed rate limiting.
+Let's understand how they fit into your RAG pipeline.
+User submits a question
+Rate limiter
+Is this user allowed to make another request?
+Redis cache lookup
+Cache hit
+Return safe cached answer
+Cache miss
+Run retrieval and LLM pipeline
+RAG response
+Generate answer and store eligible result in Redis
+How should a RAG cache key be designed?
+Do not use only the user's question as the key.
+For example, the same question could produce different answers for different tenants, documents, permissions, model versions or prompt versions.
+A more appropriate cache key should account for:
+•	Tenant or user authorization scope.
+•	Normalized question.
+•	Relevant document/version set.
+•	Model identifier.
+•	Prompt version.
+•	Retrieval configuration.
+A simplified cache-key generator could look like this:
+</>Python
+
+import hashlib
+import json
+
+
+def build_rag_cache_key(
+    tenant_id: int,
+    question: str,
+    model: str,
+    prompt_version: str,
+    document_version: str
+) -> str:
+
+    payload = {
+        "tenant_id": tenant_id,
+        "question": question.strip().lower(),
+        "model": model,
+        "prompt_version": prompt_version,
+        "document_version": document_version
+    }
+
+    canonical_data = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":")
+    )
+
+    digest = hashlib.sha256(
+        canonical_data.encode("utf-8")
+    ).hexdigest()
+
+    return f"rag:cache:{tenant_id}:{digest}"
+
+This is a simplified example. Your production design must include all answer-affecting parameters and enforce document authorization independently of the cache key.
+Important: Do not cache one user's private answer and return it to another user simply because their questions look similar. Semantic caching also needs strict tenant and permission checks. A cache is not an authorization system.
+10. Performance and reliability concepts
+These concepts are frequently asked in AI Platform Engineer interviews.
+10.1 Cache-aside pattern
+This is the caching pattern we implemented today.
+1.	Application checks Redis.
+2.	If data exists, return it.
+3.	If data is missing, retrieve it from the underlying service.
+4.	Store the result in Redis with a TTL.
+5.	Return the result.
+10.2 Cache invalidation
+Suppose an administrator updates a company document.
+The old cached RAG answer might now be incorrect.
+You should invalidate affected cache entries or include document versions in cache keys so that the old answers are no longer reused.
+10.3 Cache stampede
+Imagine 1,000 users request the same item just as its cache entry expires.
+All 1,000 requests may attempt to regenerate the same result simultaneously.
+Possible solutions:
+•	Cache refresh before expiration.
+•	Distributed locks.
+•	Request coalescing.
+•	Randomized TTLs.
+•	Background cache warming.
+10.4 Cache eviction policies
+Redis may need to remove keys when memory is full.
+Common policies include:
+Policy	Meaning
+noeviction	Reject writes when memory limit is reached
+allkeys-lru	Evict least recently used keys
+allkeys-lfu	Evict least frequently used keys
+volatile-lru	Evict least recently used keys that have TTL
+volatile-ttl	Prefer keys with shorter remaining TTL
+For a cache workload, LRU or LFU may be appropriate depending on access patterns. Choose deliberately rather than assuming Redis will always have unlimited memory.
+11. Day 29 interview questions
+Try answering these without looking at the explanations above.
+1.	What is Redis and why is it used with FastAPI?
+2.	What is the difference between Redis and PostgreSQL?
+3.	Explain cache hit and cache miss.
+4.	What is TTL in Redis?
+5.	What is cache invalidation?
+6.	What is the cache-aside pattern?
+7.	What is a cache stampede?
+8.	Why should distributed rate limiting use Redis instead of local Python dictionaries?
+9.	What is the difference between HTTP 429 and HTTP 503?
+10.	Why is a Redis Lua script useful for atomic rate limiting?
+11.	What is the difference between fixed-window and sliding-window rate limiting?
+12.	How would you prevent a user from exceeding 20 AI requests per minute across three Kubernetes Pods?
+13.	Why should a RAG cache key include tenant and document-version information?
+14.	What happens if Redis becomes unavailable?
+15.	How would you control Redis memory usage in production?
+12. Day 29 practical assignment
+Complete these tasks in your VS Code project.
+Implementation progress
+0%
+Install the Python Redis package
+Add Redis to Docker Compose
+Configure REDIS_URL in the environment
+Create config/redis_config.py
+Create services/cache_service.py
+Create api/cache.py
+Register the cache router in the existing main.py
+Test cache hit and cache miss
+Test Redis TTL and cache deletion
+Create services/rate_limit_service.py
+Apply rate limiting to the AI request endpoint
+Test HTTP 429 after exceeding the limit
+Inspect Redis keys and counters
+Explain cache invalidation and cache stampede
+0 of 14 tasks completed
+Testing reminder: Before testing the 20-request limit, reset the relevant test user's Redis counter or use a fresh test user:
+</>redis
+DEL rate_limit:user:101
+Also test with two separate API processes if possible. That demonstrates that the limit is shared rather than maintained separately by each process.
+13. What you should say in an interview
+A good production-oriented explanation:
+I use Redis as an in-memory data store for caching, rate limiting and distributed coordination. In my FastAPI platform, I implemented asynchronous Redis operations using the Redis Python client. I use a cache-aside pattern with TTL-based expiration to reduce repeated database and AI service calls. For rate limiting, I use Redis counters and an atomic Lua script so that multiple API replicas share the same request limit. I also consider cache invalidation, tenant isolation, Redis availability, memory limits and rate-limit failure policies.
+This demonstrates that you understand not only Redis commands, but also how Redis supports distributed application architecture.
+14. Day 30 preview
+Next: Day 30
+Background Processing with Celery, Redis and Reliable Job Queues
+We will build on today's Redis setup and learn:
+•	Why long-running tasks should not block FastAPI requests.
+•	Celery architecture: producer, broker and worker.
+•	Redis as a message broker.
+•	Background document processing.
+•	Task status and result tracking.
+•	Retry mechanisms and exponential backoff.
+•	Failed-task handling and dead-letter queue concepts.
+•	Scaling worker processes independently from API Pods.
+Day 29 completion target: Get Redis running, test the cache hit/miss behavior, and implement the distributed rate limiter. The most important interview concept today is understanding why shared Redis state is necessary when an application runs across multiple API replicas.

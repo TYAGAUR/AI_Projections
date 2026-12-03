@@ -1,0 +1,1014 @@
+Background Processing with Celery, Redis & Reliable Job Queues
+Day 30 of 45
+Advanced Infrastructure & Reliability
+Today we will extend your AI Platform Gateway by implementing a background document-processing system using Celery and Redis.
+This is an important AI Platform Engineer skill because document processing, embedding generation, bulk ingestion and other AI workloads can take several seconds or even minutes.
+You should not force users to wait for all that processing inside a normal HTTP request.
+Today's outcome: A user uploads a document, FastAPI submits a background job, Celery workers process it, and the user checks its status through an API endpoint.
+2. Why do we need background workers?
+Consider your existing AI Platform Gateway.
+A user uploads a 50-page PDF.
+Your application needs to:
+1.	Receive the PDF.
+2.	Validate the file.
+3.	Extract text.
+4.	Split text into chunks.
+5.	Generate embeddings.
+6.	Store embeddings in ChromaDB or another vector database.
+7.	Update document-processing status.
+Some of these steps involve expensive external API calls.
+Problem: Processing everything inside FastAPI
+Without background processing
+User uploads document
+FastAPI starts processing
+Extract → Chunk → Embed → Index
+User receives response after processing
+Problem: Long processing time, request timeouts and blocked application capacity.
+Solution: Background processing
+With Celery and Redis
+User uploads document
+FastAPI validates and creates job
+Redis message broker
+FastAPI
+Returns job ID immediately
+Celery Worker
+Processes the document
+PostgreSQL / Vector Database
+Store job status, extracted content and embeddings
+User checks job status
+GET /jobs/
+The key idea:
+•	FastAPI handles HTTP requests.
+•	Redis acts as the message broker.
+•	Celery workers execute long-running tasks.
+•	PostgreSQL stores durable application and job information.
+•	The vector database stores searchable embeddings.
+3. Understand Celery architecture
+ 
+Celery is a distributed task queue for Python.
+It has four important components:
+Component	Responsibility
+Producer	Submits tasks; in our project, FastAPI
+Broker	Holds messages waiting for workers; Redis
+Worker	Executes the task; Celery process
+Result backend	Stores task execution results; Redis in our learning setup
+Example
+FastAPI submits:
+</>Python
+process_document.delay(
+    document_id=101,
+    user_id=5
+)
+
+Redis receives a task message.
+A Celery worker picks it up and executes the function.
+The FastAPI request does not have to wait for document processing to finish.
+Important distinction: Redis broker vs result backend
+They can use the same Redis server, but they serve different purposes.
+•	Broker: transports task messages.
+•	Result backend: stores task execution state and results.
+For our project:
+Redis DB 0 → Celery broker
+Redis DB 1 → Celery result backend
+For durable job history, however, we will also maintain our own PostgreSQL job table. Celery's result backend should not be treated as the permanent business record.
+4. Install Celery
+Open your existing project in VS Code.
+Project path:
+D:\Gaurev\Projects\AIPlatformGateway
+Run:
+python -m pip install celery redis
+Update requirements.txt:
+celery
+redis
+You already installed Redis on Day 29. Do not reinstall the Redis server if it is already running.
+Add environment variables
+Update your .env file:
+</>env
+REDIS_URL=redis://localhost:6379/0
+CELERY_BROKER_URL=redis://localhost:6379/0
+CELERY_RESULT_BACKEND=redis://localhost:6379/1
+
+For execution inside Docker Compose, use the Redis service hostname:
+</>env
+REDIS_URL=redis://redis:6379/0
+CELERY_BROKER_URL=redis://redis:6379/0
+CELERY_RESULT_BACKEND=redis://redis:6379/1
+
+Use the appropriate hostname for the way you are running the application.
+5. Update your project structure
+Create the following folders and files manually in VS Code.
+AIPlatformGateway/
+│
+├── api/
+│   ├── requests.py
+│   ├── documents.py
+│   └── jobs.py                 NEW
+│
+├── config/
+│   ├── database.py
+│   └── redis_config.py
+│
+├── models/
+│   ├── user_model.py
+│   ├── request_model.py
+│   └── job_model.py            NEW
+│
+├── schemas/
+│   └── job_schema.py           NEW
+│
+├── services/
+│   ├── document_processor.py
+│   ├── vector_store.py
+│   └── job_service.py          NEW
+│
+├── tasks/
+│   ├── __init__.py             NEW
+│   ├── celery_app.py           NEW
+│   └── document_tasks.py       NEW
+│
+├── main.py
+├── requirements.txt
+├── docker-compose.yml
+└── .env
+We will implement this in stages.
+6. Configure the Celery application
+File 1: tasks/celery_app.py
+This is the central Celery configuration.
+</>Python
+
+import os
+
+from celery import Celery
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BROKER_URL = os.getenv(
+    "CELERY_BROKER_URL",
+    "redis://localhost:6379/0"
+)
+
+RESULT_BACKEND = os.getenv(
+    "CELERY_RESULT_BACKEND",
+    "redis://localhost:6379/1"
+)
+
+celery_app = Celery(
+    "ai_platform",
+    broker=BROKER_URL,
+    backend=RESULT_BACKEND,
+    include=["tasks.document_tasks"]
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+
+    timezone="UTC",
+    enable_utc=True,
+
+    task_track_started=True,
+
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+
+    worker_prefetch_multiplier=1,
+
+    result_expires=3600,
+
+    broker_connection_retry_on_startup=True
+)
+
+Understand these settings:
+Setting	Purpose
+task_serializer="json"	Serializes task messages as JSON
+task_track_started=True	Records when a task starts
+task_acks_late=True	Acknowledges a task after execution
+task_reject_on_worker_lost=True	Helps requeue work if a worker process is lost
+worker_prefetch_multiplier=1	Prevents a worker from reserving too many tasks
+result_expires=3600	Expires Celery result records after one hour
+These settings improve task handling, but they do not guarantee exactly-once processing. A task may execute more than once after a failure. Therefore, your document-processing function must be idempotent.
+File 2: tasks/__init__.py
+Leave this file empty.
+7. Create a durable job table in PostgreSQL
+A background task needs a persistent business status.
+For example:
+Job ID: 8c2a...
+Status: processing
+Filename: company_policy.pdf
+We will store job information in PostgreSQL instead of depending entirely on Celery's result backend.
+File 3: models/job_model.py
+</>Python
+
+from sqlalchemy import (
+    Column,
+    String,
+    Integer,
+    Text,
+    DateTime
+)
+
+from sqlalchemy.sql import func
+
+from config.database import Base
+
+
+class DocumentJob(Base):
+
+    __tablename__ = "document_jobs"
+
+    id = Column(
+        String(36),
+        primary_key=True,
+        index=True
+    )
+
+    user_id = Column(
+        Integer,
+        nullable=False,
+        index=True
+    )
+
+    filename = Column(
+        String(255),
+        nullable=False
+    )
+
+    file_path = Column(
+        String(500),
+        nullable=False
+    )
+
+    status = Column(
+        String(30),
+        nullable=False,
+        default="queued",
+        index=True
+    )
+
+    result = Column(
+        Text,
+        nullable=True
+    )
+
+    error = Column(
+        Text,
+        nullable=True
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+The status will follow this lifecycle:
+QUEUED
+PROCESSING
+COMPLETED
+If processing fails
+FAILED
+Database table creation
+Your existing project uses:
+</>Python
+Base.metadata.create_all(bind=engine)
+
+Make sure models/job_model.py is imported before this statement runs, so SQLAlchemy knows about the new model.
+For example, add this import to your existing startup imports:
+</>Python
+from models.job_model import DocumentJob
+For your learning database, create_all() can create the new table. In a production system, use Alembic migrations to manage schema changes.
+8. Build the document-processing Celery task
+Now we will connect the worker to the document processor and vector store you developed on Days 19 and 20.
+The worker will:
+1.	Receive a job ID.
+2.	Load the job from PostgreSQL.
+3.	Update the status to processing.
+4.	Read the uploaded document.
+5.	Extract text.
+6.	Split text into chunks.
+7.	Generate embeddings and index the chunks.
+8.	Mark the job as completed or failed.
+File 4: tasks/document_tasks.py
+</>Python
+
+import json
+import logging
+
+from celery import shared_task
+
+from config.database import SessionLocal
+from models.job_model import DocumentJob
+
+from services.document_processor import (
+    extract_document_text,
+    chunk_text
+)
+
+from services.vector_store import index_document_chunks
+
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task(
+    bind=True,
+    name="tasks.process_document",
+    autoretry_for=(ConnectionError, TimeoutError),
+    retry_backoff=True,
+    retry_jitter=True,
+    retry_kwargs={"max_retries": 3}
+)
+def process_document(self, job_id: str):
+
+    db = SessionLocal()
+
+    try:
+        job = (
+            db.query(DocumentJob)
+            .filter(DocumentJob.id == job_id)
+            .first()
+        )
+
+        if job is None:
+            logger.error("Document job not found: %s", job_id)
+            return {"status": "not_found"}
+
+        # Avoid repeating an already completed job.
+        if job.status == "completed":
+            return {"status": "completed"}
+
+        job.status = "processing"
+        job.error = None
+        db.commit()
+
+        # Read the uploaded document.
+        with open(job.file_path, "rb") as file:
+            file_bytes = file.read()
+
+        # Extract text using the existing Day 19 service.
+        extracted_text = extract_document_text(
+            file_bytes,
+            job.filename
+        )
+
+        # Split the extracted text into chunks.
+        chunks = chunk_text(
+            extracted_text,
+            chunk_size=500,
+            overlap=75
+        )
+
+        if not chunks:
+            raise ValueError("No document chunks were generated.")
+
+        # Index using the existing Day 19/20 vector-store service.
+        index_document_chunks(
+            chunks=chunks,
+            document_id=job.id,
+            filename=job.filename,
+            user_id=job.user_id
+        )
+
+        job.status = "completed"
+        job.result = json.dumps({
+            "filename": job.filename,
+            "chunks_created": len(chunks)
+        })
+        job.error = None
+
+        db.commit()
+
+        logger.info(
+            "Document processing completed: %s",
+            job_id
+        )
+
+        return {
+            "job_id": job_id,
+            "status": "completed",
+            "chunks_created": len(chunks)
+        }
+
+    except Exception as exc:
+
+        db.rollback()
+
+        logger.exception(
+            "Document processing failed: %s",
+            job_id
+        )
+
+        # Record permanent processing failure.
+        job = (
+            db.query(DocumentJob)
+            .filter(DocumentJob.id == job_id)
+            .first()
+        )
+
+        if job is not None:
+            job.status = "failed"
+            job.error = str(exc)[:2000]
+            db.commit()
+
+        raise
+
+    finally:
+        db.close()
+
+Important implementation notes
+•	This example uses your existing synchronous SQLAlchemy session and document/vector services.
+•	It expects index_document_chunks() to have the Day 19/20 signature shown in the lesson.
+•	If your existing service uses a different signature, preserve its implementation and adapt the call.
+•	The upload file must be accessible to both FastAPI and the Celery worker.
+•	The task retries connection and timeout errors, but other errors are recorded as failures. In production, classify provider-specific transient exceptions too.
+•	Do not assume a retry means the task will execute only once. Use stable document IDs and idempotent vector upserts or cleanup logic to prevent duplicate indexing.
+•	For a production worker, also consider task time limits, maximum file size, memory limits and temporary-file cleanup.
+9. Create the FastAPI document upload endpoint
+Now FastAPI will accept the uploaded document, save it to shared storage, create a PostgreSQL job record and submit the Celery task.
+File 5: api/jobs.py
+Create this file:
+</>Python
+
+import os
+import uuid
+
+from pathlib import Path
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    UploadFile,
+    File,
+    HTTPException
+)
+
+from sqlalchemy.orm import Session
+
+from config.database import SessionLocal, get_db
+from models.job_model import DocumentJob
+from api.auth import get_current_user
+
+from tasks.document_tasks import process_document
+
+
+router = APIRouter(
+    prefix="/jobs",
+    tags=["Background Jobs"]
+)
+
+UPLOAD_DIR = Path(
+    os.getenv("UPLOAD_DIR", "uploads")
+)
+
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".txt"
+}
+
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
+
+@router.post("/documents", status_code=202)
+async def submit_document_job(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+
+    original_filename = Path(
+        file.filename or "document"
+    ).name
+
+    extension = Path(
+        original_filename
+    ).suffix.lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF, DOCX and TXT files are supported."
+        )
+
+    file_bytes = await file.read(
+        MAX_FILE_SIZE + 1
+    )
+
+    if not file_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is empty."
+        )
+
+    if len(file_bytes) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="Maximum file size is 10 MB."
+        )
+
+    job_id = str(uuid.uuid4())
+
+    UPLOAD_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    stored_filename = f"{job_id}{extension}"
+
+    file_path = UPLOAD_DIR / stored_filename
+
+    file_path.write_bytes(file_bytes)
+
+    job = DocumentJob(
+        id=job_id,
+        user_id=current_user.id,
+        filename=original_filename,
+        file_path=str(file_path),
+        status="queued"
+    )
+
+    try:
+        db.add(job)
+        db.commit()
+
+        # Submit the job to Celery.
+        process_document.delay(job_id)
+
+    except Exception:
+        db.rollback()
+
+        file_path.unlink(missing_ok=True)
+
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to submit document processing job."
+        )
+
+    return {
+        "job_id": job_id,
+        "filename": original_filename,
+        "status": "queued",
+        "message": "Document submitted for background processing."
+    }
+
+
+@router.get("/{job_id}")
+def get_job_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+
+    job = (
+        db.query(DocumentJob)
+        .filter(
+            DocumentJob.id == job_id,
+            DocumentJob.user_id == current_user.id
+        )
+        .first()
+    )
+
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Job not found."
+        )
+
+    return {
+        "job_id": job.id,
+        "filename": job.filename,
+        "status": job.status,
+        "result": job.result,
+        "error": job.error,
+        "created_at": job.created_at,
+        "updated_at": job.updated_at
+    }
+
+
+Why is this endpoint returning HTTP 202?
+HTTP 202 Accepted means the request has been accepted for processing, but the work has not necessarily completed.
+The API returns the job ID immediately. The user can check the status separately.
+Important production improvement: the database-to-queue gap
+There is a reliability gap in this simple example:
+1.	PostgreSQL commits the job.
+2.	FastAPI tries to publish the Celery message.
+3.	Redis could fail between these operations.
+The database might contain a queued job that was never delivered to Celery.
+A production solution is the transactional outbox pattern:
+•	Store the job and an outbox event in the same database transaction.
+•	A separate publisher continuously reads unpublished outbox events.
+•	Publish them to the broker.
+•	Mark them as published.
+•	Make workers idempotent because messages can be delivered more than once.
+This is an important distinction between a learning implementation and a highly reliable production architecture.
+10. Register the jobs router
+Open your existing main.py.
+Add:
+</>Python
+from api.jobs import router as jobs_router
+
+Register it alongside your existing routers:
+</>Python
+app.include_router(jobs_router)
+Do not remove your existing routers for authentication, requests, documents, RAG or caching.
+Also ensure the DocumentJob model is imported before Base.metadata.create_all() executes.
+11. Start the Celery worker
+This is where the architecture becomes operational.
+You need two separate running processes:
+•	FastAPI server.
+•	Celery worker.
+Redis must also be running.
+Option A: Run locally on Windows
+Open two VS Code terminals.
+Terminal 1 – FastAPI
+uvicorn main:app --reload
+Terminal 2 – Celery worker
+celery -A tasks.celery_app:celery_app worker --loglevel=info --pool=solo
+The solo pool is useful for local Windows learning. It runs tasks in a single worker process. For production Linux containers, use an appropriate prefork or other supported worker pool and tune concurrency.
+You should see the worker start and register a task similar to:
+[tasks]
+  . tasks.process_document
+
+celery@worker ready.
+If you see an import error, check that:
+•	You are running the terminal from the project root.
+•	tasks is a Python package.
+•	celery_app.py imports correctly.
+•	All dependencies are installed.
+Option B: Run Celery in Docker Compose
+For production-style local development, the API and worker should run in separate containers.
+Add the following worker service to your existing docker-compose.yml:
+</>YAML
+  worker:
+    build: .
+    container_name: ai-platform-worker
+
+    command: >
+      celery -A tasks.celery_app:celery_app
+      worker --loglevel=info --concurrency=2
+
+    env_file:
+      - .env
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/ai_platform_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      UPLOAD_DIR: /app/uploads
+
+    volumes:
+      - uploads_data:/app/uploads
+
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+Add the same upload volume to your existing API service:
+</>YAML
+    volumes:
+      - uploads_data:/app/uploads
+
+Add this to the top-level volumes: section:
+</>YAML
+uploads_data:
+
+Also configure your API container with:
+</>YAML
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/ai_platform_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      UPLOAD_DIR: /app/uploads
+
+Preserve the rest of your existing API and database configuration.
+Why share uploads_data?
+The API saves the file, but the worker processes it. Both containers need access to the same stored file.
+A shared Docker volume works for this local exercise. For production Kubernetes, use object storage such as S3-compatible storage or a cloud storage service rather than relying on local container filesystems or assuming all Pods share one local disk.
+Start the services:
+docker compose up --build -d
+Inspect the worker:
+docker compose logs -f worker
+Inspect the API:
+docker compose logs -f api
+12. Test your background document-processing pipeline
+Open Swagger:
+http://localhost:8000/docs
+Authorize using your existing JWT access token.
+Test 1: Submit a document
+Use:
+POST /jobs/documents
+Upload a PDF, DOCX or TXT file.
+Expected response:
+</>JSON
+{
+  "job_id": "8c2a1f47-6f4c-4a4e-a1f8-123456789abc",
+  "filename": "company_policy.pdf",
+  "status": "queued",
+  "message": "Document submitted for background processing."
+}
+
+HTTP 202
+Copy the job_id.
+Test 2: Inspect worker logs
+docker compose logs -f worker
+You should see the worker receive and execute the task.
+Test 3: Check job status
+Use:
+GET /jobs/{job_id}
+Example while processing:
+</>JSON
+{
+  "job_id": "8c2a1f47-6f4c-4a4e-a1f8-123456789abc",
+  "filename": "company_policy.pdf",
+  "status": "processing",
+  "result": null,
+  "error": null
+}
+
+After successful processing:
+</>JSON
+{
+  "job_id": "8c2a1f47-6f4c-4a4e-a1f8-123456789abc",
+  "filename": "company_policy.pdf",
+  "status": "completed",
+  "result": "{\"filename\": \"company_policy.pdf\", \"chunks_created\": 15}",
+  "error": null
+}
+
+The number of chunks will depend on the uploaded document.
+Test 4: Verify RAG retrieval
+After the job completes, use your existing endpoint:
+POST /rag/ask
+Ask a question based on the uploaded document.
+If your vector-store indexing and user filtering are correctly configured, the document's chunks should now be available for retrieval.
+Test 5: Verify user isolation
+Log in as another user and try:
+GET /jobs/{another_users_job_id}
+Expected:
+</>JSON
+{
+  "detail": "Job not found."
+}
+
+The endpoint filters on both job ID and authenticated user ID. Do not allow users to retrieve another user's processing details.
+13. Task retries and exponential backoff
+In a production AI platform, temporary failures are normal.
+For example:
+•	OpenAI temporarily times out.
+•	Redis has a brief connectivity issue.
+•	A network connection to the vector database fails.
+•	A third-party service returns a temporary error.
+You should not immediately abandon every task when this happens.
+What is exponential backoff?
+Instead of retrying continuously, the worker waits progressively longer between attempts.
+Example:
+Retry schedule
+Initial attempt
+Immediately
+Retry 1
+Approximately 1 second
+Retry 2
+Approximately 2 seconds
+Retry 3
+Approximately 4 seconds
+Illustrative exponential backoff; actual delays depend on configuration and jitter.
+Your Celery task already includes:
+</>Python
+autoretry_for=(ConnectionError, TimeoutError),
+retry_backoff=True,
+retry_jitter=True,
+retry_kwargs={"max_retries": 3}
+
+This tells Celery to retry those exception types with backoff.
+Improve the job status during retries
+In your document_tasks.py, find the exception handler.
+Replace the section that marks every exception as failed with this more accurate status handling:
+</>Python
+except Exception as exc:
+
+    db.rollback()
+
+    logger.exception(
+        "Document processing failed: %s",
+        job_id
+    )
+
+    job = (
+        db.query(DocumentJob)
+        .filter(DocumentJob.id == job_id)
+        .first()
+    )
+
+    if job is not None:
+
+        is_retryable = isinstance(
+            exc,
+            (ConnectionError, TimeoutError)
+        )
+
+        retries_remaining = (
+            self.request.retries < self.max_retries
+        )
+
+        if is_retryable and retries_remaining:
+            job.status = "retrying"
+        else:
+            job.status = "failed"
+
+        job.error = str(exc)[:2000]
+
+        db.commit()
+
+    raise
+
+
+Now the job status can show:
+queued
+  ↓
+processing
+  ↓
+retrying
+  ↓
+processing
+  ↓
+completed
+Or, after retry attempts are exhausted:
+queued
+  ↓
+processing
+  ↓
+retrying
+  ↓
+failed
+Remember that the example only recognizes Python ConnectionError and TimeoutError. For a production OpenAI integration, explicitly classify transient SDK exceptions such as connection and timeout errors, rate limits and selected server errors. Do not retry permanent validation errors or unsupported file formats.
+14. Dead-letter queues and failed tasks
+What happens if a document repeatedly fails?
+For example, the uploaded file is corrupted, or the embedding service repeatedly fails.
+You need a way to isolate and investigate unsuccessful jobs.
+A dead-letter queue (DLQ) is a destination for messages that cannot be successfully processed after the allowed retry policy.
+Redis task broker
+Celery worker
+Success
+Mark job completed
+Failure
+Retry according to policy
+Failed-job handling / DLQ
+Inspect, alert, correct and selectively reprocess
+For today's project, PostgreSQL's document_jobs table records failed jobs. This gives you a basic persistent failed-job registry.
+For a production design, you can introduce:
+•	A dedicated failed-task queue.
+•	Celery failure monitoring and event handling.
+•	A broker with native dead-letter exchange support, such as RabbitMQ with a dead-letter exchange.
+•	A controlled reprocessing endpoint or administrative workflow.
+Important: Redis as a Celery broker does not automatically provide the same native dead-letter exchange behavior as RabbitMQ. Do not assume that simply enabling Celery retries creates a DLQ.
+15. Idempotency: a very important interview concept
+Imagine this situation:
+1.	A worker processes a document.
+2.	It successfully creates 15 vector chunks.
+3.	The worker crashes before updating PostgreSQL to completed.
+4.	Celery redelivers the task.
+5.	The same document is processed again.
+You may accidentally create duplicate vector records.
+This is why production task processing must be idempotent.
+Idempotency means: Running the same task more than once should not create unintended duplicate effects.
+For your RAG platform, consider:
+•	Using a stable document ID.
+•	Using stable chunk IDs, such as document_id:chunk_index.
+•	Upserting vector records rather than blindly inserting new IDs.
+•	Tracking the document version.
+•	Deleting or replacing old chunks when a document is re-indexed.
+•	Checking whether a document version is already indexed.
+Example stable chunk identifier:
+</>Python
+chunk_id = f"{document_id}:{chunk_index}"
+
+A retry should update the same logical chunk, not create a new unrelated record.
+16. Scaling Celery workers
+Imagine your AI platform receives 5,000 document uploads in one hour.
+One worker may not be enough.
+You can increase the number of worker processes or deploy multiple worker containers.
+Distributed document processing
+Redis Broker
+Shared task queue
+Worker 1
+Document tasks
+Worker 2
+Document tasks
+Worker 3
+Document tasks
+Shared PostgreSQL + Vector Database
+Scale workers using queue metrics
+Monitor:
+Metric	Why it matters
+Queue depth	Number of waiting tasks
+Queue wait time	How long tasks wait before execution
+Task duration	Average processing time
+Worker utilization	Whether workers are busy
+Failure rate	How many tasks fail
+Retry count	Whether dependencies are unstable
+Embedding latency	Performance of embedding calls
+Do not scale workers based only on CPU. An embedding workload may spend much of its time waiting for external API responses.
+Also control concurrency carefully. Increasing workers can overload PostgreSQL, your vector database or the LLM provider.
+Example Kubernetes worker scaling
+Your API and worker deployments should be separate:
+Kubernetes
+│
+├── ai-platform-api
+│   ├── API Pod 1
+│   ├── API Pod 2
+│   └── API Pod 3
+│
+└── ai-platform-worker
+    ├── Worker Pod 1
+    ├── Worker Pod 2
+    └── Worker Pod 3
+You can use Kubernetes HPA for resource-based scaling and a queue-depth metric through an appropriate custom/external metrics adapter for workload-based scaling.
+17. Production reliability checklist
+There are several things you should improve before calling this a production-ready background-processing system.
+Area	Learning implementation	Production improvement
+Broker	Redis	Properly configured highly available broker
+Job state	PostgreSQL table	Durable lifecycle, reconciliation and audit
+File storage	Shared Docker volume	Object storage
+Retries	Limited exception-based retries	Classified transient/permanent failures
+Duplicate tasks	Basic completed-status check	Idempotency keys and stable upserts
+Failure handling	Failed status	DLQ, alerts and controlled reprocessing
+Job publishing	Commit then publish	Transactional outbox
+Scaling	Worker concurrency	Queue-aware autoscaling
+Monitoring	Worker logs	Metrics, traces and alerts
+One more important point: Celery's task_acks_late can lead to a task being delivered again after worker failure. This is useful for recovery, but reinforces why idempotency is essential.
+18. Day 30 interview questions
+Try to answer these in your own words.
+1.	What is Celery?
+2.	What is the difference between a Celery producer, broker and worker?
+3.	Why is Redis used as a broker?
+4.	What is the difference between a Celery broker and result backend?
+5.	Why should document processing happen outside the FastAPI request lifecycle?
+6.	What does HTTP 202 mean?
+7.	How would you track a background job's status?
+8.	What is exponential backoff?
+9.	What is a dead-letter queue?
+10.	What is idempotent task execution?
+11.	What does task_acks_late do?
+12.	Why should uploaded files not be passed as large task-message payloads?
+13.	How would you scale document-processing workers independently from API Pods?
+14.	What happens if a Celery worker crashes during embedding generation?
+15.	What is the transactional outbox pattern?
+19. Day 30 practical assignment
+Complete these tasks in your existing VS Code project.
+Implementation progress
+0%
+Install Celery and Redis Python packages
+Create tasks/celery_app.py
+Create models/job_model.py
+Register the DocumentJob model with SQLAlchemy
+Create tasks/document_tasks.py
+Connect the worker to document_processor.py
+Connect the worker to vector_store.py
+Create api/jobs.py
+Register the jobs router in main.py
+Run Redis, FastAPI and a Celery worker
+Upload a test PDF using POST /jobs/documents
+Verify the job ID and queued status
+Verify the worker processes the document
+Check completed or failed status through GET /jobs/{job_id}
+Test retrieval through POST /rag/ask
+Understand retries, idempotency and failed-job handling
+0 of 16 tasks completed
+Expected final API endpoints
+Method	Endpoint	Purpose
+POST	/jobs/documents	Submit document-processing job
+GET	/jobs/{job_id}	Check job status
+POST	/rag/ask	Ask questions about indexed documents
+POST	/documents/upload	Existing synchronous document upload, if retained
+You now have two approaches to document upload in the learning project. The new /jobs/documents endpoint is the asynchronous approach. Avoid indexing the same uploaded document through both endpoints unless you deliberately handle duplicate versions.
+20. What you should say in an interview
+A strong answer:
+I use FastAPI for request handling and Celery for long-running background tasks. Redis acts as the message broker, and Celery workers independently process document ingestion, text extraction, chunking and embedding generation. I maintain job status in PostgreSQL so users can track processing through an API endpoint. For reliability, I use bounded retries with exponential backoff, idempotent processing, task monitoring and failed-job handling. In a Kubernetes environment, I deploy API and worker workloads separately and scale workers based on queue depth and processing latency.
+This demonstrates an understanding of distributed processing, rather than simply knowing how to start a Celery worker.
+21. Day 31 preview
+Next: Day 31
+API Resilience, Circuit Breakers & External LLM Reliability
+We will learn:
+•	What happens when OpenAI becomes unavailable.
+•	Circuit breaker architecture.
+•	Retry versus timeout versus fallback.
+•	Exponential backoff and jitter.
+•	Preventing retry storms.
+•	Provider health monitoring.
+•	LLM fallback and model routing.
+•	Building a resilient AI gateway.
+Today's completion target: Successfully upload a document, receive a job ID immediately, process it through a separate Celery worker and verify its completion through PostgreSQL.
+The key interview concept to master is this: background tasks must be independently scalable, observable, retryable and idempotent.

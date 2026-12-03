@@ -1,0 +1,485 @@
+Docker & Containerization for AI Platforms
+Infrastructure phase begins
+Today's goal: Containerize your existing AIPlatformGateway FastAPI application and run it together with PostgreSQL using Docker Compose.
+By the end of today, you should be able to start your AI platform with one command instead of manually starting Python and PostgreSQL separately.
+2. Understand Docker fundamentals
+Docker packages an application and its dependencies into a portable environment called a container.
+ 
+Understand these five concepts:
+Concept	Meaning	In our project
+Dockerfile	Instructions to build an image	Defines how to package FastAPI
+Image	Application package/template	AI Platform Gateway image
+Container	Running instance of an image	Running FastAPI application
+Volume	Persistent storage	PostgreSQL and ChromaDB data
+Network	Communication between containers	FastAPI communicates with PostgreSQL
+Important example:
+•	Image = recipe.
+•	Container = prepared meal.
+•	Volume = storage that keeps your data.
+•	Docker Compose = arrangement that starts multiple services together.
+Why Docker matters for an AI Platform Engineer
+Suppose your platform contains:
+•	FastAPI application
+•	PostgreSQL database
+•	ChromaDB vector database
+•	Redis cache
+•	Background workers
+•	LLM integration
+Without containerization, setting up all these components on another machine can be difficult.
+Docker helps make the environment reproducible across development, testing and deployment.
+3. Verify Docker Desktop on Windows 11
+You previously encountered a Docker daemon issue while starting PostgreSQL in another project. So let's verify Docker before writing configuration files.
+ 
+   
+Step 1: Open Docker Desktop from the Windows Start menu.
+Step 2: Wait until Docker Engine displays that it is running.
+Step 3: Open the VS Code terminal and select PowerShell.
+Run:
+docker --version
+Then:
+docker compose version
+Finally:
+docker info
+Expected result:
+•	Docker version is displayed.
+•	Docker Compose version is displayed.
+•	Docker Engine information appears without a daemon connection error.
+If docker info reports that it cannot connect to the Docker daemon, open Docker Desktop and wait for the engine to start. If necessary, check that its WSL 2 backend is enabled.
+Do not continue until Docker Engine is running.
+4. Prepare the project structure
+We will use your existing project:
+D:\Gaurev\Projects\AIPlatformGateway
+Add these files to its root directory:
+AIPlatformGateway/
+│
+├── api/
+├── config/
+├── models/
+├── schemas/
+├── services/
+├── prompts/
+├── tests/
+│
+├── chroma_db/
+├── logs/
+│
+├── main.py
+├── requirements.txt
+├── .env
+├── .gitignore
+│
+├── Dockerfile              ← NEW
+├── .dockerignore           ← NEW
+└── docker-compose.yml      ← NEW
+Keep your existing Python files. We are adding Docker configuration, not rebuilding the application.
+5. Create the requirements.txt file
+Open your existing requirements.txt. Add the following dependencies, keeping any additional packages your project already uses.
+</>Plain text
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg[binary]
+python-dotenv
+PyJWT
+pwdlib[argon2]
+python-multipart
+openai
+chromadb
+numpy
+pypdf
+python-docx
+pytest
+
+These cover the FastAPI application, PostgreSQL, authentication, OpenAI, ChromaDB, document processing and testing.
+We're using Python 3.12 inside Docker for a stable container environment. Your local Python 3.13 installation can remain unchanged.
+6. Create the Dockerfile
+In the project root, create a file named exactly Dockerfile (no file extension).
+</>dockerfile
+# Use a stable Python runtime
+FROM python:3.12-slim
+
+# Prevent Python from writing bytecode files
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Display Python logs immediately
+ENV PYTHONUNBUFFERED=1
+
+# Set the application directory
+WORKDIR /app
+
+# Install Python dependencies first
+# This improves Docker build caching
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Copy the application source code
+COPY . .
+
+# Create directories used by the application
+RUN mkdir -p /app/chroma_db /app/logs
+
+# FastAPI runs on port 8000
+EXPOSE 8000
+
+# Start the FastAPI application
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+Understand the important instructions:
+•	FROM: selects the base operating system and Python runtime.
+•	WORKDIR: sets the application's working directory.
+•	COPY: copies files into the image.
+•	RUN: executes installation commands while building the image.
+•	EXPOSE: documents the port used by the application.
+•	CMD: starts the application when the container runs.
+Notice that we use 0.0.0.0, not 127.0.0.1. This allows the application to accept connections from outside the container.
+7. Create .dockerignore
+Create .dockerignore in your project root.
+</>Plain text
+
+# Python virtual environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets
+.env
+.env.*
+
+# Git
+.git/
+.gitignore
+
+# Local databases and generated data
+chroma_db/
+*.db
+
+# Logs
+logs/
+*.log
+
+# Test and cache files
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+Why is this important?
+Your .env contains sensitive information such as your OpenAI API key, JWT secret and database password.
+We do not want those files copied into the Docker image.
+8. Update your .env file
+Keep your existing settings and add the PostgreSQL configuration below.
+</>dotenv
+
+# Existing local development database URL
+DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/ai_platform_db
+
+# Docker PostgreSQL configuration
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=REPLACE_WITH_A_STRONG_URL_SAFE_PASSWORD
+POSTGRES_DB=ai_platform_db
+
+# OpenAI
+OPENAI_API_KEY=YOUR_ACTUAL_OPENAI_API_KEY
+OPENAI_MODEL=gpt-5.5
+OPENAI_TIMEOUT=30
+OPENAI_EMBEDDING_MODEL=text-embedding-3-small
+
+# JWT
+JWT_SECRET_KEY=YOUR_LONG_RANDOM_JWT_SECRET
+JWT_ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=30
+
+# RAG
+RAG_MIN_SIMILARITY=0.55
+
+Replace the placeholders with your actual credentials. Generate a URL-safe database password or JWT secret in PowerShell:
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+Use a model name that is available to your API account. ChatGPT subscription access and API billing are separate.
+Important: We will override DATABASE_URL inside the API container. Locally, PostgreSQL is addressed using localhost; inside Docker Compose, it is addressed using the service name db.
+9. Create docker-compose.yml
+This is today's most important file.
+Docker Compose will start two services:
+1.	api — your FastAPI AI Platform Gateway.
+2.	db — PostgreSQL database.
+Create docker-compose.yml in the project root.
+</>YAML
+
+services:
+
+  # FastAPI application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: ai_platform_api
+
+    ports:
+      - "8000:8000"
+
+    env_file:
+      - .env
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ai_platform_db}
+
+    volumes:
+      - chroma_data:/app/chroma_db
+      - logs_data:/app/logs
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+  # PostgreSQL database
+  db:
+    image: postgres:16
+
+    container_name: ai_platform_db
+
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_platform_db}
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_platform_db}
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    restart: unless-stopped
+
+# Persistent storage
+volumes:
+  postgres_data:
+  chroma_data:
+  logs_data:
+
+
+Understand the Compose configuration
+How the containers communicate
+Your browser / API client
+http://localhost:8000
+API container
+FastAPI + Python + OpenAI integration
+Port 8000
+Docker internal network
+PostgreSQL container
+Host name: db · Port: 5432
+Persistent volumes
+postgres_data · chroma_data · logs_data
+These preserve data beyond the lifetime of an individual container.
+  
+
+The most important configuration is:
+</>YAML
+DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ai_platform_db}
+
+Why db instead of localhost?
+Because inside the API container, localhost means the API container itself. Docker Compose provides DNS-based service discovery, so the API can reach PostgreSQL using the service name db.
+Also, the database health check makes Compose wait for PostgreSQL to become ready before starting the API.
+10. Start your AI Platform using Docker
+Now let's run the application.
+Open the VS Code terminal in:
+D:\Gaurev\Projects\AIPlatformGateway
+Step 1 — Verify Docker configuration
+
+docker compose config
+
+Check that there are no configuration errors. This command may display resolved environment values, so don't share its output publicly.
+Step 2 — Build the application image and start both containers
+
+docker compose up –build
+
+The first build can take several minutes because Docker needs to download the Python image and install the dependencies.
+Expected sequence:
+1.	Docker downloads python:3.12-slim.
+2.	Docker installs your Python packages.
+3.	Docker builds the API image.
+4.	Docker downloads postgres:16.
+5.	PostgreSQL initializes its database.
+6.	The API starts after PostgreSQL becomes healthy.
+Keep this terminal open while the containers are running.
+Step 3 — Verify running containers
+Open a second VS Code terminal:
+
+docker compose ps
+
+You should see two services:
+Container	Expected status
+ai_platform_api	Running
+ai_platform_db	Running and healthy
+Step 4 — Check application logs
+
+docker compose logs api
+
+For PostgreSQL:
+
+docker compose logs db
+
+To continuously monitor API logs:
+
+docker compose logs -f api
+
+Press Ctrl + C to stop following logs. This does not stop the containers.
+
+
+
+11. Test your application
+Test 1 — FastAPI Swagger
+http://localhost:8000/docs
+Expected
+Open the URL in your browser. Your existing API endpoints should appear.
+Test 2 — Health endpoint
+http://localhost:8000/health
+Your existing health endpoint should return its normal success response.
+Test 3 — PostgreSQL readiness
+Run:
+docker compose exec db pg_isready -U postgres -d ai_platform_db
+Expected: accepting connections.
+Test 4 — RAG functionality
+1.	Register or log in using your existing authentication endpoints.
+2.	Upload a test PDF or TXT document.
+3.	Search the uploaded document through /documents/search.
+4.	Ask a question using /rag/ask.
+5.	Check whether the response includes source information.
+If your application uses a different health endpoint or request schema, test the corresponding existing endpoint instead.
+12. Verify data persistence
+This is a very important infrastructure concept.
+Docker containers can be stopped and recreated. Your database and vector-store data should not disappear when that happens.
+We configured three named volumes:
+Volume	Stores
+postgres_data	PostgreSQL records
+chroma_data	ChromaDB vector data
+logs_data	Application logs
+Stop the application:
+
+docker compose down
+
+Start it again:
+
+docker compose up
+
+Now check your database and previously uploaded document.
+Your data should still be available.
+Important
+Never use the following command casually:
+
+docker compose down -v
+
+The -v option removes the Compose-managed volumes, which can permanently delete your database and vector-store data.
+13. Update .gitignore
+Make sure your .gitignore contains these entries:
+</>gitignore
+
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+.env
+.env.*
+
+chroma_db/
+logs/
+*.log
+
+.pytest_cache/
+.coverage
+
+.vscode/
+.idea/
+
+
+Do not commit your .env, database credentials, OpenAI API key or JWT secret to GitHub.
+14. Common Docker errors and solutions
+Error	Likely cause	What to do
+Cannot connect to Docker daemon	Docker Engine is stopped	Start Docker Desktop
+Port 8000 already allocated	Another application uses port 8000	Stop the other application or change the host port
+Port 5432 already allocated	Local PostgreSQL is using it	Change Compose mapping to 5433:5432
+Password authentication failed	PostgreSQL credentials mismatch	Check .env and existing database volume
+Connection refused to localhost:5432	Wrong database hostname inside container	Use db:5432
+Module not found	Dependency missing from requirements	Add the package and rebuild
+OpenAI authentication error	Invalid or missing API key	Check OPENAI_API_KEY
+If you change the host mapping to:
+</>YAML
+ports:
+  - "5433:5432"
+
+The API should still use db:5432 internally. Only connections from your Windows host use port 5433.
+If you change the PostgreSQL password after the database volume has already been initialized, changing .env alone does not change the existing PostgreSQL user's password. You must update the database user's password separately.
+15. Day 22 interview preparation
+These are important Docker questions for an AI Platform Engineer interview.
+Q1. What is the difference between a Docker image and a Docker container?
+An image is an immutable package containing application code, dependencies and runtime configuration. A container is a running instance of that image.
+Q2. What is Docker Compose?
+Docker Compose is a tool for defining and running multi-container applications using a YAML configuration file. It manages services, networks, volumes and dependencies.
+Q3. Why do we use Docker volumes?
+Volumes preserve data outside a container's writable filesystem. For example, PostgreSQL data remains available even when its container is recreated.
+Q4. Why can't we use localhost to connect to PostgreSQL from our API container?
+Because localhost inside a container refers to that same container. In Compose, services can communicate through their service names, such as db.
+Q5. What is the difference between docker stop and docker compose down?
+•	docker stop stops a specified running container.
+•	docker compose down stops and removes the containers and the Compose network, but normally preserves named volumes.
+Q6. How would you containerize an AI application containing FastAPI, PostgreSQL and ChromaDB?
+I would create an API Docker image using a Dockerfile, define API and PostgreSQL services in Docker Compose, configure service-level networking, store database and vector data in persistent volumes, and inject API credentials through environment variables rather than embedding them in the image.
+Q7. What is the purpose of .dockerignore?
+It prevents unnecessary or sensitive files from entering the Docker build context, reducing image build overhead and accidental exposure of secrets.
+16. Practical assignment — Day 22
+Complete these tasks before moving to Day 23.
+Day 22 completion tracker
+0/13 completed
+Docker Desktop is running and docker info works
+Created requirements.txt with all project dependencies
+Created Dockerfile
+Created .dockerignore
+Created docker-compose.yml
+Configured PostgreSQL credentials in .env
+Started FastAPI and PostgreSQL using docker compose up --build
+Verified both containers using docker compose ps
+Opened FastAPI Swagger at localhost:8000/docs
+Tested PostgreSQL connectivity
+Uploaded a document and tested RAG
+Restarted containers and verified data persistence
+Checked that .env is excluded from Git
+17. Day 22 final assessment
+Try answering these without looking at the lesson:
+1.	Explain the Docker build and container startup process.
+2.	Why is PostgreSQL addressed as db instead of localhost?
+3.	What happens to PostgreSQL data when a container is recreated?
+4.	Why should .env be excluded from the Docker image?
+5.	How would you scale the API service if 500 users send requests simultaneously?
+Scenario-based question:
+Your AI Platform Gateway works perfectly on your laptop but fails when deployed on another machine. The other machine has a different Python version, missing packages and a different PostgreSQL configuration.
+How would Docker solve this problem? What would Docker not solve automatically?
+Think about environment reproducibility, secrets, database connectivity, persistent storage and deployment configuration.
+What comes next — Day 23: Redis Caching for AI Platforms
+We'll implement Redis caching to:
+•	Cache repeated LLM responses.
+•	Avoid unnecessary API calls.
+•	Reduce response latency.
+•	Store temporary application data.
+•	Understand cache expiration (TTL).
+•	Integrate Redis with FastAPI and Docker Compose.
+This is an important step toward building production-grade AI infrastructure.

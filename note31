@@ -1,0 +1,796 @@
+API Resilience, Circuit Breakers & External LLM Reliability
+45-Day AI Platform Engineer Preparation
+Day 31 of 45
+Today you'll make your AI Platform Gateway more reliable when OpenAI or another external LLM provider becomes slow, unavailable, rate-limited, or returns server errors.
+Today's outcome: Your application will have controlled timeouts, bounded retries, exponential backoff, a circuit breaker, and a clear strategy for handling provider failures.
+2. Why AI platforms need resilience
+Imagine your AI Platform Gateway receives 100 requests per second.
+Your FastAPI application is healthy, PostgreSQL is working, Redis is available, and your Kubernetes Pods are running.
+But the external LLM provider is experiencing an outage.
+What happens without resilience?
+1.	FastAPI sends requests to the LLM provider.
+2.	The provider takes 30–60 seconds to respond.
+3.	Requests accumulate and consume application resources.
+4.	Clients retry, increasing traffic further.
+5.	Your application becomes overloaded, even though its own infrastructure is healthy.
+This is a cascading failure: one dependency problem spreads into your application.
+The goal of resilience is not to guarantee that external services never fail. It is to prevent their failures from bringing down your platform.
+3. Five essential resilience concepts
+A. Timeout
+A timeout sets the maximum time your application will wait for a dependency.
+Example:
+</>Python
+response = await async_client.responses.create(
+    model=OPENAI_MODEL,
+    input="Explain RAG",
+)
+
+If you do not configure an appropriate timeout, requests may remain active longer than your application can tolerate.
+For an AI platform, distinguish:
+•	Connection timeout: time allowed to establish a connection.
+•	Request timeout: maximum time allowed for the overall request.
+•	Read timeout: time allowed while waiting for response data.
+A timeout should be based on your latency requirements and the expected response length.
+B. Retry
+A retry attempts a failed operation again.
+Example:
+Attempt 1 → Timeout
+Attempt 2 → Timeout
+Attempt 3 → Success
+Not every error should be retried.
+Error	Retry?	Reason
+Network connection error	Yes	Usually transient
+Request timeout	Yes, with limits	May be temporary
+HTTP 429	Yes, carefully	Rate limited; respect Retry-After
+HTTP 500	Usually	Provider server error
+HTTP 502 / 503 / 504	Usually	Temporary service or gateway failure
+HTTP 400	No	Usually invalid request
+HTTP 401	No	Authentication problem
+HTTP 403	No	Permission problem
+A retry should not become an infinite loop.
+C. Exponential backoff
+Instead of retrying immediately, increase the waiting time after each failure.
+delay = min(maxDelay,baseDelay times 2^{attempt})
+Example with a one-second base delay:
+Attempt	Approximate wait
+First retry	1 second
+Second retry	2 seconds
+Third retry	4 seconds
+D. Jitter
+If 1,000 application requests fail at the same time and all retry after exactly two seconds, they can overload the provider again.
+Jitter adds a random component to the delay.
+</>Python
+import random
+delay = random.uniform(0, calculated_delay)
+This spreads retries over time and helps prevent retry storms.
+E. Circuit breaker
+A circuit breaker temporarily stops calls to a failing dependency.
+Circuit breaker states
+CLOSED
+Normal operation
+Requests pass through. Failures are counted.
+OPEN
+Stop sending requests
+Once the failure threshold is reached, calls are rejected temporarily.
+HALF-OPEN
+Test recovery
+After a recovery period, allow a limited test request. If successful, close the circuit; if it fails, open it again.
+The circuit breaker prevents your application from repeatedly calling a dependency that is already failing.
+4. Implementation in your AIPlatformGateway project
+We will build an educational, asynchronous circuit breaker around your existing AsyncOpenAI client.
+Your project already has:
+•	config/llm_config.py – OpenAI client configuration.
+•	services/async_llm_service.py – asynchronous LLM integration.
+•	services/llm_service.py – synchronous LLM integration.
+For today's implementation, protect the asynchronous LLM path first. We will not replace your existing FastAPI application or rewrite the entire project.
+Add this file:
+AIPlatformGateway/
+│
+├── config/
+│   └── llm_config.py
+│
+├── services/
+│   ├── async_llm_service.py
+│   └── resilience_service.py       NEW
+│
+├── api/
+├── models/
+├── tasks/
+├── tests/
+├── main.py
+└── .env
+Step 1 – Configure the asynchronous OpenAI client
+Open your existing config/llm_config.py. Preserve your synchronous client and add or update the asynchronous client configuration.
+</>Python
+import os
+
+from dotenv import load_dotenv
+from openai import OpenAI, AsyncOpenAI
+
+load_dotenv()
+
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.5")
+
+OPENAI_TIMEOUT = float(os.getenv("OPENAI_TIMEOUT", "30"))
+
+if not OPENAI_API_KEY:
+    raise RuntimeError("OPENAI_API_KEY is missing.")
+
+# Existing synchronous client
+client = OpenAI(
+    api_key=OPENAI_API_KEY,
+    timeout=OPENAI_TIMEOUT
+)
+
+# Asynchronous client
+async_client = AsyncOpenAI(
+    api_key=OPENAI_API_KEY,
+    timeout=OPENAI_TIMEOUT,
+    max_retries=0
+)
+
+
+Why max_retries=0? We are implementing retry behavior ourselves. Leaving SDK retries enabled as well can cause multiple retry layers and unexpectedly increase request duration.
+If your existing file has additional settings, preserve them. Also make sure the model name is one enabled for your API account.
+Step 2 – Add resilience settings to .env
+Add these lines to your existing .env file:
+</>env
+OPENAI_TIMEOUT=30
+
+LLM_MAX_RETRIES=3
+LLM_BASE_DELAY=1
+LLM_MAX_DELAY=8
+
+CIRCUIT_FAILURE_THRESHOLD=5
+CIRCUIT_RECOVERY_TIMEOUT=30
+
+
+These values mean:
+•	Maximum three retries after the initial attempt.
+•	Backoff starts at one second and is capped at eight seconds.
+•	Five consecutive counted failures open the circuit.
+•	After 30 seconds, one request can test whether the provider has recovered.
+Do not put API keys in source code or commit .env to GitHub.
+Step 3 – Create services/resilience_service.py
+This file implements retry handling and the circuit breaker.
+</>Python
+import asyncio
+import os
+import random
+import logging
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+
+from dotenv import load_dotenv
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    RateLimitError,
+)
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
+BASE_DELAY = float(os.getenv("LLM_BASE_DELAY", "1"))
+MAX_DELAY = float(os.getenv("LLM_MAX_DELAY", "8"))
+
+FAILURE_THRESHOLD = int(
+    os.getenv("CIRCUIT_FAILURE_THRESHOLD", "5")
+)
+
+RECOVERY_TIMEOUT = float(
+    os.getenv("CIRCUIT_RECOVERY_TIMEOUT", "30")
+)
+
+
+class CircuitOpenError(Exception):
+    """Raised when the circuit breaker blocks a request."""
+
+
+def is_retryable_error(exc: Exception) -> bool:
+    """Identify errors that may succeed on a later attempt."""
+
+    if isinstance(
+        exc,
+        (
+            APIConnectionError,
+            APITimeoutError,
+            RateLimitError,
+            TimeoutError,
+            asyncio.TimeoutError,
+        ),
+    ):
+        return True
+
+    if isinstance(exc, APIStatusError):
+        return exc.status_code == 429 or exc.status_code >= 500
+
+    return False
+
+
+def is_provider_failure(exc: Exception) -> bool:
+    """
+    Count transient provider failures toward the circuit threshold.
+
+    Client errors such as 400, 401 and 403 do not count.
+    """
+
+    return is_retryable_error(exc)
+
+
+def get_retry_after(exc: Exception):
+    """Read Retry-After if the provider supplied it."""
+
+    response = getattr(exc, "response", None)
+
+    if response is None:
+        return None
+
+    headers = getattr(response, "headers", {})
+    value = headers.get("retry-after")
+
+    if not value:
+        return None
+
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        retry_time = parsedate_to_datetime(value)
+
+        if retry_time.tzinfo is None:
+            retry_time = retry_time.replace(tzinfo=timezone.utc)
+
+        now = datetime.now(timezone.utc)
+        return max(0.0, (retry_time - now).total_seconds())
+
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+async def call_with_retries(operation):
+    """
+    Run an asynchronous operation with bounded retries.
+
+    operation must be an async callable with no arguments.
+    """
+
+    for attempt in range(MAX_RETRIES + 1):
+
+        try:
+            return await operation()
+
+        except Exception as exc:
+
+            if not is_retryable_error(exc):
+                raise
+
+            if attempt >= MAX_RETRIES:
+                logger.error(
+                    "LLM operation failed after %s retries",
+                    MAX_RETRIES,
+                )
+                raise
+
+            exponential_delay = min(
+                MAX_DELAY,
+                BASE_DELAY * (2 ** attempt),
+            )
+
+            retry_after = get_retry_after(exc)
+
+            if retry_after is not None:
+                # Do not retry earlier than the provider requested.
+                delay = max(exponential_delay, retry_after)
+                delay = min(delay, MAX_DELAY)
+            else:
+                # Full jitter: random delay from zero to the cap.
+                delay = random.uniform(0, exponential_delay)
+
+            logger.warning(
+                "Transient LLM error. Retry %s/%s in %.2f seconds.",
+                attempt + 1,
+                MAX_RETRIES,
+                delay,
+            )
+
+            await asyncio.sleep(delay)
+
+
+class CircuitBreaker:
+    """
+    In-memory asynchronous circuit breaker.
+
+    States:
+    CLOSED, OPEN, HALF_OPEN
+    """
+
+    def __init__(
+        self,
+        failure_threshold=FAILURE_THRESHOLD,
+        recovery_timeout=RECOVERY_TIMEOUT,
+    ):
+        if failure_threshold < 1:
+            raise ValueError("failure_threshold must be at least 1.")
+
+        if recovery_timeout <= 0:
+            raise ValueError("recovery_timeout must be positive.")
+
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout = recovery_timeout
+
+        self.state = "CLOSED"
+        self.failure_count = 0
+        self.opened_at = None
+        self.probe_in_progress = False
+
+        self.lock = asyncio.Lock()
+
+    async def _acquire_permission(self):
+        async with self.lock:
+
+            if self.state == "OPEN":
+
+                elapsed = (
+                    asyncio.get_running_loop().time()
+                    - self.opened_at
+                )
+
+                if elapsed < self.recovery_timeout:
+                    raise CircuitOpenError(
+                        "LLM provider circuit is OPEN."
+                    )
+
+                self.state = "HALF_OPEN"
+                self.probe_in_progress = False
+
+            if self.state == "HALF_OPEN":
+
+                if self.probe_in_progress:
+                    raise CircuitOpenError(
+                        "Circuit is HALF_OPEN; recovery probe "
+                        "is already running."
+                    )
+
+                self.probe_in_progress = True
+
+    async def _record_success(self):
+        async with self.lock:
+            self.state = "CLOSED"
+            self.failure_count = 0
+            self.opened_at = None
+            self.probe_in_progress = False
+
+    async def _record_failure(self):
+        async with self.lock:
+
+            self.failure_count += 1
+
+            if (
+                self.state == "HALF_OPEN"
+                or self.failure_count >= self.failure_threshold
+            ):
+                self.state = "OPEN"
+                self.opened_at = (
+                    asyncio.get_running_loop().time()
+                )
+
+            self.probe_in_progress = False
+
+    async def _release_probe(self):
+        async with self.lock:
+            self.probe_in_progress = False
+
+    async def execute(self, operation):
+        """
+        Execute one logical operation through the breaker.
+
+        The operation may contain its own bounded retry loop.
+        """
+
+        await self._acquire_permission()
+
+        try:
+            result = await operation()
+
+        except Exception as exc:
+
+            if is_provider_failure(exc):
+                await self._record_failure()
+            else:
+                await self._release_probe()
+
+            raise
+
+        await self._record_success()
+        return result
+
+
+# One in-memory breaker for this application's LLM provider.
+llm_circuit_breaker = CircuitBreaker()
+
+
+async def call_llm_with_resilience(operation):
+    """Combine circuit breaker and retry behavior."""
+
+    async def operation_with_retries():
+        return await call_with_retries(operation)
+
+    return await llm_circuit_breaker.execute(
+        operation_with_retries
+    )
+
+Important design decision: The circuit breaker wraps the complete retry sequence. Five failed logical requests can open the circuit; it does not count every individual retry as a separate incoming request.
+Also, a non-retryable client error such as HTTP 400 is not counted as a provider outage. This prevents invalid prompts or requests from opening the circuit.
+Step 4 – Update services/async_llm_service.py
+Replace the direct asynchronous LLM call with the resilience wrapper.
+</>Python
+from config.llm_config import async_client, OPENAI_MODEL
+from services.resilience_service import call_llm_with_resilience
+
+
+async def generate_ai_response(
+    prompt: str,
+    max_output_tokens: int = 800,
+):
+    if not prompt or not prompt.strip():
+        raise ValueError("Prompt cannot be empty.")
+
+    async def operation():
+
+        response = await async_client.responses.create(
+            model=OPENAI_MODEL,
+            input=prompt.strip(),
+            max_output_tokens=max_output_tokens,
+        )
+
+        return {
+            "response": response.output_text,
+            "model": OPENAI_MODEL,
+            "input_tokens": response.usage.input_tokens,
+            "output_tokens": response.usage.output_tokens,
+            "total_tokens": response.usage.total_tokens,
+        }
+
+    return await call_llm_with_resilience(operation)
+
+
+This example assumes your Day 17 asynchronous service uses the same return structure. If your existing function has a different name or response schema, preserve its interface and replace only the provider-call section.
+Step 5 – Return a controlled response when the circuit is open
+When the provider is unavailable, your API should return a meaningful HTTP response instead of exposing a Python exception or waiting indefinitely.
+In the API endpoint that calls generate_ai_response(), use this pattern:
+</>Python
+from fastapi import HTTPException
+from services.async_llm_service import generate_ai_response
+from services.resilience_service import CircuitOpenError
+
+
+@router.post("/requests/async")
+async def create_async_request(request: AIRequest):
+
+    try:
+        result = await generate_ai_response(
+            prompt=request.prompt,
+            max_output_tokens=800,
+        )
+
+        return {
+            "status": "success",
+            "data": result,
+        }
+
+    except CircuitOpenError:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "LLM_PROVIDER_UNAVAILABLE",
+                "message": (
+                    "The AI provider is temporarily unavailable. "
+                    "Please retry later."
+                ),
+            },
+            headers={"Retry-After": "30"},
+        )
+
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="The AI provider request failed.",
+        )
+
+
+Adapt AIRequest and the router name to your existing API schema. Do not create a duplicate endpoint if you already have one; add the exception handling to the existing route.
+The distinction:
+•	503 Service Unavailable: Your circuit breaker is deliberately refusing requests.
+•	502 Bad Gateway: The upstream provider request failed.
+•	429 Too Many Requests: Your own API's rate limit was exceeded.
+A Retry-After response header tells clients when they may try again. It is not a guarantee that the provider will have recovered by then.
+5. Test the circuit breaker without spending API credits
+We will simulate provider behavior locally. These tests do not make OpenAI API calls.
+Create:
+tests/
+└── test_resilience.py
+Paste this complete code:
+</>Python
+import asyncio
+
+import pytest
+
+from services.resilience_service import (
+    CircuitBreaker,
+    CircuitOpenError,
+    call_with_retries,
+)
+
+
+@pytest.mark.asyncio
+async def test_successful_operation():
+    breaker = CircuitBreaker(
+        failure_threshold=2,
+        recovery_timeout=1,
+    )
+
+    async def successful_operation():
+        return "AI response generated"
+
+    result = await breaker.execute(successful_operation)
+
+    assert result == "AI response generated"
+    assert breaker.state == "CLOSED"
+    assert breaker.failure_count == 0
+
+
+@pytest.mark.asyncio
+async def test_circuit_opens_after_failures():
+    breaker = CircuitBreaker(
+        failure_threshold=2,
+        recovery_timeout=1,
+    )
+
+    async def failing_operation():
+        raise ConnectionError("Provider unavailable")
+
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            await breaker.execute(failing_operation)
+
+    assert breaker.state == "OPEN"
+
+    with pytest.raises(CircuitOpenError):
+        await breaker.execute(failing_operation)
+
+
+@pytest.mark.asyncio
+async def test_circuit_recovers_after_timeout():
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        recovery_timeout=0.05,
+    )
+
+    async def failing_operation():
+        raise ConnectionError("Provider unavailable")
+
+    with pytest.raises(ConnectionError):
+        await breaker.execute(failing_operation)
+
+    assert breaker.state == "OPEN"
+
+    await asyncio.sleep(0.06)
+
+    async def successful_operation():
+        return "Provider recovered"
+
+    result = await breaker.execute(successful_operation)
+
+    assert result == "Provider recovered"
+    assert breaker.state == "CLOSED"
+
+
+@pytest.mark.asyncio
+async def test_retry_eventually_succeeds():
+    attempts = 0
+
+    async def temporary_failure():
+        nonlocal attempts
+        attempts += 1
+
+        if attempts < 3:
+            raise ConnectionError("Temporary failure")
+
+        return "Success"
+
+    result = await call_with_retries(temporary_failure)
+
+    assert result == "Success"
+    assert attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_non_retryable_error_is_not_retried():
+    attempts = 0
+
+    async def invalid_request():
+        nonlocal attempts
+        attempts += 1
+        raise ValueError("Invalid request")
+
+    with pytest.raises(ValueError):
+        await call_with_retries(invalid_request)
+
+    assert attempts == 1
+
+Install the async pytest support if you do not already have it:
+python -m pip install pytest pytest-asyncio
+Add this to pytest.ini at the project root if it is not already configured:
+</>INI
+[pytest]
+asyncio_mode = auto
+Run:
+python -m pytest tests/test_resilience.py -v
+Expected result
+You should see five passing tests. The tests check successful calls, opening the circuit, recovery, retry behavior, and rejection of non-retryable errors.
+Note: The recovery test uses a short delay to avoid waiting 30 seconds during testing.
+6. Important production improvements
+The implementation above is suitable for learning and a single-process demonstration. It is not yet a complete distributed production circuit breaker.
+A. In-memory state is local to each process
+Imagine you deploy four FastAPI replicas:
+Replica	Circuit state
+API Pod 1	OPEN
+API Pod 2	CLOSED
+API Pod 3	CLOSED
+API Pod 4	HALF-OPEN
+Each process has its own breaker. This means some replicas may continue sending requests while another has opened its circuit.
+For production, consider:
+•	Redis-backed shared breaker state.
+•	A gateway or service mesh with upstream circuit-breaking capabilities.
+•	Provider-specific health and routing controls.
+Do not assume a Python in-memory variable is shared between Kubernetes replicas.
+B. Retry only when appropriate
+A critical rule:
+Do not blindly retry every failed request.
+•	Never retry invalid requests such as HTTP 400.
+•	Do not retry authentication errors such as 401.
+•	Respect provider Retry-After on rate limits.
+•	Retry only a bounded number of times.
+•	Avoid retrying the same operation independently at multiple layers.
+For strict Retry-After compliance, adjust the retry section so that a provider-requested wait longer than your configured maximum causes the request to stop retrying rather than retrying early.
+For example, replace the retry_after section in call_with_retries() with:
+</>Python
+retry_after = get_retry_after(exc)
+
+if retry_after is not None:
+    if retry_after > MAX_DELAY:
+        raise
+
+    delay = max(exponential_delay, retry_after)
+else:
+    delay = random.uniform(0, exponential_delay)
+
+
+C. Fallback and model routing
+Suppose your primary model is unavailable. You might route a request to another model or provider.
+Example model-routing flow
+Incoming AI request
+Primary model / provider
+Attempt the configured primary route
+Provider unavailable
+Fallback model / provider
+Use an explicitly configured alternative
+Return response or controlled failure
+A different model on the same provider does not protect you from a provider-wide outage. A genuine provider fallback requires another independently available provider and compatible request handling.
+Fallbacks must also preserve authorization, data-handling requirements, output schemas, and quality expectations. Do not silently switch models for tasks that require a particular model capability.
+D. Bulkheads and concurrency limits
+A bulkhead limits how many operations can consume a shared resource at once.
+For example, you might allow only 20 concurrent LLM operations per application process:
+</>Python
+import asyncio
+
+llm_semaphore = asyncio.Semaphore(20)
+
+
+async def protected_llm_operation(operation):
+
+    async with llm_semaphore:
+        return await operation()
+
+
+Use it around the LLM operation:
+</>Python
+async def operation():
+
+    async with llm_semaphore:
+        response = await async_client.responses.create(
+            model=OPENAI_MODEL,
+            input="Explain vector databases",
+            max_output_tokens=500,
+        )
+
+    return response.output_text
+
+
+This protects your application from allowing an unlimited number of concurrent calls.
+Remember that 20 per process means 80 across four replicas. Set limits with your total provider quota and infrastructure capacity in mind.
+7. Monitoring and observability
+Your AI platform should measure more than whether the API is responding.
+Track these metrics:
+Metric	What it tells you
+LLM request latency	How long model calls take
+LLM timeout count	How often calls exceed the timeout
+HTTP 429 count	How often provider rate limits occur
+HTTP 5xx count	Provider-side failures
+Retry count	How frequently retries are needed
+Circuit state	CLOSED, OPEN or HALF-OPEN
+Fallback count	How often alternative providers are used
+Token usage	AI consumption and cost
+Never log API keys, authorization headers, or sensitive prompts.
+For Prometheus, use low-cardinality labels such as provider, model, and status. Avoid labels containing user_id, request_id, or document IDs.
+8. One small correction to the retry implementation
+The simulated tests use Python's built-in ConnectionError. Add it to the retryable exception tuple in is_retryable_error():
+</>Python
+if isinstance(
+    exc,
+    (
+        APIConnectionError,
+        APITimeoutError,
+        RateLimitError,
+        ConnectionError,
+        TimeoutError,
+        asyncio.TimeoutError,
+    ),
+):
+    return True
+
+
+Without this addition, the simulated ConnectionError tests will not behave as intended.
+9. Day 31 interview preparation
+Try answering these questions without looking at the lesson.
+1.	What is API resilience?
+2.	What is the difference between timeout and retry?
+3.	Explain exponential backoff.
+4.	Why do we need jitter?
+5.	What is a circuit breaker?
+6.	Explain CLOSED, OPEN and HALF-OPEN states.
+7.	What happens when an LLM provider returns HTTP 429?
+8.	Should HTTP 401 be retried? Why?
+9.	What is a cascading failure?
+10.	What is a bulkhead pattern?
+11.	Why should retry logic be bounded?
+12.	How can multiple retries create a retry storm?
+13.	How would you implement provider fallback?
+14.	Why is an in-memory circuit breaker insufficient for multiple Kubernetes replicas?
+15.	Which metrics would you monitor for external LLM reliability?
+Important scenario-based question
+Interviewer: Your AI Platform Gateway runs four Kubernetes replicas. OpenAI starts returning HTTP 503 errors. The API latency increases from 2 seconds to 25 seconds. CPU usage remains normal. How would you solve the problem?
+A strong answer:
+First, I would investigate upstream latency, error rates and provider availability rather than assuming an infrastructure problem. I would configure bounded request timeouts, retry only transient failures using exponential backoff and jitter, and respect provider rate-limit instructions. I would introduce a circuit breaker to stop sending requests when the provider is unhealthy. I would also limit concurrent LLM calls to protect application resources. For multiple Kubernetes replicas, I would use shared circuit-breaker state or gateway-level controls. If an independent fallback provider is available, I would route eligible requests to it. Finally, I would monitor provider latency, retries, 429/5xx responses, circuit state and recovery.
+10. Day 31 practical assignment
+Completion checklist
+0 of 9 completed
+0%
+Add timeout configuration to the asynchronous OpenAI client.
+Create services/resilience_service.py.
+Implement bounded retries and exponential backoff.
+Implement CLOSED, OPEN and HALF-OPEN states.
+Integrate resilience into async_llm_service.py.
+Return HTTP 503 when the circuit is open.
+Create five simulated resilience tests.
+Run the tests and inspect the results.
+Document how you would share breaker state across four replicas.
+11. What you should remember for interviews
+Concept	One-line explanation
+Timeout	Limits how long a dependency call can take
+Retry	Attempts a failed operation again
+Backoff	Increases waiting time between attempts
+Jitter	Randomizes retry delays
+Circuit breaker	Temporarily blocks calls to an unhealthy dependency
+Bulkhead	Limits resource consumption by individual operations
+Fallback	Uses an alternative when the primary route fails
+Graceful degradation	Keeps essential functionality available when some services fail
+Day 31's key takeaway: A production AI platform must manage external provider failures as part of its architecture, not simply rely on the provider always being available.
+Next: Day 32 – Production Security, Secrets Management & API Gateway Hardening. We'll strengthen authentication, authorization, tenant isolation, API security and secret management in your existing project.

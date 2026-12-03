@@ -1,0 +1,330 @@
+CI/CD with GitHub Actions for AI Platforms
+Week 4
+Infrastructure & DevOps
+3 hours
+Today, you will learn how to automate testing and deployment of your AI Platform Gateway using GitHub Actions.
+By the end of Day 23, whenever you push code to GitHub, GitHub Actions will automatically:
+1.	Set up Python.
+2.	Install project dependencies.
+3.	Run automated tests using pytest.
+4.	Validate that your application can be imported.
+5.	Report whether the workflow passed or failed.
+This is an essential skill for AI Platform Engineer and Forward Deployed Engineer interviews.
+1. Today's learning schedule
+Time	Topic
+30 min	CI/CD concepts and architecture
+45 min	GitHub Actions fundamentals
+60 min	Build your CI pipeline
+30 min	Run and troubleshoot the pipeline
+15 min	Interview preparation
+2. Understand CI/CD
+CI – Continuous Integration
+Whenever a developer pushes code, the system automatically builds and tests it.
+Example:
+•	You update rag_service.py.
+•	You push the changes to GitHub.
+•	GitHub Actions installs dependencies.
+•	It runs your test cases.
+•	It reports success or failure.
+CD – Continuous Delivery / Deployment
+After code passes the required checks, the system can prepare or automatically deploy the application.
+For example:
+•	Code passes all tests.
+•	A deployment workflow starts.
+•	The updated application is deployed to Render or another cloud platform.
+CI/CD architecture
+1. Developer writes code
+VS Code – AIPlatformGateway
+2. Push code to GitHub
+Git commit and push
+3. GitHub Actions
+Automated CI pipeline
+4. Install
+Python and dependencies
+5. Test
+Run pytest
+6. Pipeline result
+Pass → Ready for deployment | Fail → Fix the issue
+ 
+3. Understand GitHub Actions
+ 
+
+GitHub Actions is an automation platform integrated into GitHub.
+Its main concepts:
+Component	Meaning
+Workflow	Complete automation process
+Event	What triggers the workflow
+Job	A group of tasks
+Runner	Machine executing the job
+Step	Individual task
+Action	Reusable automation component
+For example:
+</>YAML
+name: AI Platform CI
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+
+Don't worry about memorizing this yet. We will build it step by step.
+4. Prepare your project
+Open your existing project in VS Code:
+D:\Gaurev\Projects\AIPlatformGateway
+Your project should contain a structure similar to:
+AIPlatformGateway/
+│
+├── api/
+├── config/
+├── models/
+├── schemas/
+├── services/
+├── prompts/
+├── tests/
+│
+├── main.py
+├── requirements.txt
+├── .env
+├── Dockerfile
+├── docker-compose.yml
+└── .gitignore
+
+Today, we will add:
+AIPlatformGateway/
+│
+└── .github/
+    └── workflows/
+        └── ci.yml
+
+Create the folders manually in VS Code:
+1.	Right-click the project root.
+2.	Select New Folder.
+3.	Create .github.
+4.	Inside it, create workflows.
+5.	Inside workflows, create ci.yml.
+5. Create your CI workflow
+Open requirements.txt.
+Ensure it includes the dependencies used by your project. For example:
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg[binary]
+python-dotenv
+pydantic
+openai
+PyJWT
+pwdlib[argon2]
+python-multipart
+chromadb
+numpy
+pypdf
+python-docx
+pytest
+httpx
+
+These are illustrative requirements from the features built so far. Keep any additional packages your project imports. Pin tested versions before using this as a production dependency lock.
+Now open:
+.github/workflows/ci.yml
+Paste the complete workflow:
+</>YAML
+name: AI Platform Gateway CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  test:
+    name: Run Python Tests
+
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Download repository code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Step 2: Configure Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      # Step 3: Install dependencies
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Step 4: Run automated tests
+      - name: Run pytest
+        run: |
+          python -m pytest tests -v
+
+      # Step 5: Validate application import
+      - name: Validate application
+        run: |
+          python -c "import main; print('Application imported successfully')"
+
+Important: The workflow uses Python 3.12 in the cloud runner. Your local Python version can remain 3.13. The two environments do not have to use identical versions, but you should test compatibility with your intended deployment runtime.
+6. Understand each workflow step
+Step 1 – Checkout repository
+</>YAML
+- name: Checkout repository
+  uses: actions/checkout@v4
+
+Downloads your GitHub repository into the runner.
+Step 2 – Set up Python
+</>YAML
+- name: Set up Python
+  uses: actions/setup-python@v5
+  with:
+    python-version: "3.12"
+
+Installs the specified Python runtime.
+Step 3 – Install dependencies
+</>YAML
+- name: Install dependencies
+  run: |
+    python -m pip install --upgrade pip
+    pip install -r requirements.txt
+
+Installs FastAPI, ChromaDB, OpenAI SDK, SQLAlchemy and other project dependencies.
+Step 4 – Run tests
+</>YAML
+- name: Run pytest
+  run: python -m pytest tests -v
+
+Executes your Day 21 test cases.
+Step 5 – Validate application
+</>YAML
+- name: Validate application
+  run: python -c "import main; print('Application imported successfully')"
+
+Checks whether your application module can be imported.
+This is an import smoke test, not a complete application integration test. It may need additional configuration if importing main.py requires environment variables or external services.
+7. Prepare test configuration
+Your Day 21 tests should not require a real OpenAI API call or live PostgreSQL connection.
+Create tests/conftest.py if you need shared test configuration.
+For a simple evaluation-only test suite, your existing test files can remain independent of external services.
+Run the tests locally first:
+python -m pytest tests -v
+Expected result from the seven Day 21 unit tests:
+7 passed
+If you see failures, fix them locally before pushing.
+Important: If main.py creates database tables during import or application startup, the import test may fail without PostgreSQL. In that case, use a proper test configuration and dependency overrides, or temporarily remove the import step until we build integration testing. Do not connect CI to your production database.
+8. Push your changes to GitHub
+Open the VS Code terminal and execute these PowerShell commands from your project root:
+git status
+Then:
+git add .
+git commit -m "Add GitHub Actions CI pipeline"
+git push origin main
+If your branch is named develop, push that branch instead.
+Never commit your .env file. Verify that .gitignore includes:
+</>gitignore
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+chroma_db/
+*.pyc
+
+9. Verify GitHub Actions
+Open your GitHub repository.
+ 
+Follow these steps:
+1.	Open your repository on GitHub.
+2.	Click the Actions tab.
+3.	Select AI Platform Gateway CI.
+4.	Open the latest workflow run.
+5.	Expand each step to inspect its output.
+Expected result
+Your workflow should show green checks for:
+•	Checkout repository
+•	Set up Python
+•	Install dependencies
+•	Run pytest
+•	Validate application
+If the workflow fails, open the failed step and read the error message. Fix the code or configuration, commit, and push again.
+10. Common CI/CD errors
+Error	Likely reason	What to do
+ModuleNotFoundError	Missing dependency	Add it to requirements
+No module named main	Wrong project root or module path	Check repository structure
+Database connection refused	App tries to connect during import	Separate startup from import and use test DB
+Missing environment variable	Required config unavailable	Provide safe test variables
+Pytest finds no tests	Incorrect test folder or naming	Use test_*.py
+Python package install fails	Incompatible package/runtime	Check package compatibility and Python version
+For production, use GitHub repository secrets for credentials. Never print secrets in workflow logs.
+11. Interview preparation
+These are common questions for an AI Platform Engineer interview.
+Q1. What is CI/CD?
+CI/CD automates software integration, testing and delivery. CI validates code changes frequently, while CD automates preparing or deploying validated changes.
+Q2. What is GitHub Actions?
+GitHub Actions is a workflow automation platform that executes jobs in response to events such as pushes and pull requests.
+Q3. What is a GitHub Actions runner?
+A runner is the machine that executes workflow jobs. It can be GitHub-hosted or self-hosted.
+Q4. What is the difference between a workflow and a job?
+A workflow is the complete automation definition. A job is an individual group of steps inside that workflow.
+Q5. Why should we run automated tests before deployment?
+To catch regressions, invalid behavior and integration problems before changes reach users.
+Q6. How would you secure an OpenAI API key in CI/CD?
+Store it in GitHub Actions secrets, inject it as an environment variable only into the required job, and avoid logging it.
+Q7. How would you deploy an AI platform using CI/CD?
+A typical pipeline would:
+1.	Check out the code.
+2.	Install dependencies.
+3.	Run unit and integration tests.
+4.	Build a Docker image.
+5.	Scan the image for vulnerabilities.
+6.	Push the image to a container registry.
+7.	Deploy to the target environment.
+8.	Run health checks and monitor the deployment.
+12. Day 23 practical assignment
+Complete these tasks:
+Your Day 23 progress
+0/7
+Create .github/workflows/ci.yml
+Add all required dependencies to requirements.txt
+Run pytest locally and resolve failures
+Commit and push the workflow to GitHub
+Open the Actions tab and verify the workflow result
+Check that .env and API keys are not committed
+Explain CI, CD, workflow, job, runner and step
+13. Day 23 assessment
+Try answering these without looking at the lesson.
+1.	What happens when a developer pushes code to GitHub?
+2.	What is the purpose of actions/checkout?
+3.	Why do we use pytest in a CI pipeline?
+4.	What is the difference between a GitHub-hosted and self-hosted runner?
+5.	Why should .env never be committed?
+6.	How would you add Docker image building to this pipeline?
+7.	How would you prevent deployment if tests fail?
+Practical challenge: Make one small change in a Python file, push it to GitHub, and confirm that the workflow starts automatically.
+What comes next – Day 24
+Docker Image Registry and Deployment Automation
+We will learn how to:
+•	Build Docker images automatically.
+•	Understand Docker Hub and container registries.
+•	Push your AI Platform Gateway image to a registry.
+•	Use GitHub Actions secrets.
+•	Prepare a repeatable deployment pipeline.
+The goal is to move from testing code automatically to building and distributing deployable AI platform images.

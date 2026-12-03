@@ -1,0 +1,903 @@
+Distributed System Design for Enterprise AI Platforms
+System Design – Week 6
+Day 37 of 45
+3 hours
+Yesterday, you designed a complete enterprise AI platform. Today, we'll go one level deeper and understand how its individual services communicate, share data, scale independently and recover from failures.
+Today's interview objective:
+Be able to answer:
+How would you design a distributed AI platform where multiple services handle authentication, model routing, document ingestion, RAG, billing and monitoring without creating a single point of failure?
+We will continue using your existing AIPlatformGateway project.
+1. Today's learning objectives
+By the end of Day 37, you should understand:
+1.	Monolithic vs microservices architecture.
+2.	API Gateway and service-to-service communication.
+3.	Synchronous vs asynchronous communication.
+4.	Database scaling, replication and partitioning.
+5.	Distributed transactions and eventual consistency.
+6.	Event-driven architecture.
+7.	Service discovery and load balancing.
+8.	Failure isolation and distributed system reliability.
+9.	How to design a distributed AI platform.
+2. Three-hour study schedule
+Time	Topic	Practical outcome
+0–30 min	Architecture patterns	Monolith vs microservices
+30–60 min	API Gateway and communication	Service communication design
+60–95 min	Database scaling	Replication and partitioning
+95–125 min	Event-driven architecture	Events and message queues
+125–155 min	Distributed reliability	Failure handling
+155–180 min	Interview practice	Architecture assignment
+Part 1 – Monolithic vs Microservices Architecture
+1.1 What is a monolithic architecture?
+A monolithic application contains multiple business capabilities inside one deployable application.
+Your current FastAPI project is closer to a modular monolith.
+For example:
+AIPlatformGateway/
+│
+├── api/
+│   ├── auth.py
+│   ├── requests.py
+│   ├── documents.py
+│   ├── jobs.py
+│   └── admin.py
+│
+├── services/
+│   ├── llm_service.py
+│   ├── rag_service.py
+│   ├── cache_service.py
+│   └── embedding_service.py
+│
+├── models/
+├── schemas/
+└── main.py
+All these modules are deployed as one FastAPI application.
+Modular monolith
+Single FastAPI application
+Authentication
+AI Requests
+RAG
+Documents
+Usage & Billing
+Administration
+One application deployment, internally separated into modules.
+Advantages
+•	Easier development.
+•	Easier debugging.
+•	Simpler deployment.
+•	Lower infrastructure overhead.
+•	Easier local testing.
+Disadvantages
+•	Application components share resources.
+•	Scaling one capability independently is difficult.
+•	A failure can affect the whole application.
+•	Large codebases can become difficult to maintain.
+1.2 What are microservices?
+Microservices divide an application into independently deployable services.
+For our AI platform:
+Enterprise AI Platform
+│
+├── Authentication Service
+├── Tenant Management Service
+├── AI Gateway Service
+├── Model Routing Service
+├── Document Service
+├── RAG Service
+├── Usage & Billing Service
+└── Monitoring Service
+Each service owns a specific business responsibility.
+Microservices architecture
+API Gateway
+Auth Service
+Independent service
+AI Gateway
+Independent service
+Document Service
+Independent service
+RAG Service
+Independent service
+Usage Service
+Independent service
+Tenant Service
+Independent service
+Services communicate through APIs and messaging infrastructure.
+Advantages
+•	Independent deployment.
+•	Independent scaling.
+•	Better fault isolation.
+•	Technology flexibility.
+•	Separate ownership by teams.
+Disadvantages
+•	More infrastructure.
+•	Network communication failures.
+•	Distributed tracing complexity.
+•	Data consistency challenges.
+•	More complex testing and deployment.
+1.3 Modular monolith vs microservices
+Factor	Modular monolith	Microservices
+Deployment	One application	Multiple services
+Scaling	Whole application	Individual services
+Communication	Internal function calls	Network or messaging
+Debugging	Relatively simple	Distributed tracing needed
+Infrastructure	Simpler	More complex
+Failure isolation	Limited	Better when designed properly
+Important interview answer:
+"I would initially build a modular monolith with clear service boundaries. As traffic, team ownership or scaling requirements increase, I would extract high-load capabilities such as document processing and model orchestration into independently deployable services."
+Do not automatically choose microservices just because the platform is an AI platform.
+Part 2 – API Gateway and service-to-service communication
+2.1 What is an API Gateway?
+An API Gateway is the entry point through which external clients access backend services.
+Instead of exposing every internal service directly, clients communicate with a centralized gateway.
+Example:
+                    CLIENT
+                       |
+                       v
+                 API GATEWAY
+                       |
+        +--------------+--------------+
+        |              |              |
+        v              v              v
+   AUTH SERVICE   AI SERVICE    DOCUMENT SERVICE
+        |              |              |
+        v              v              v
+    PostgreSQL     LLM Router      Object Storage
+Responsibilities of an API Gateway
+Responsibility	Explanation
+Routing	Direct requests to appropriate services
+Authentication	Validate identity or tokens
+Rate limiting	Limit excessive traffic
+Load balancing	Distribute requests
+TLS termination	Manage secure connections
+Request validation	Validate incoming request format
+Observability	Capture request metrics
+API versioning	Support multiple API versions
+An API Gateway may be implemented with managed cloud gateways, NGINX, Kong or another suitable platform.
+Your FastAPI application can also act as a simple application-level gateway during early development, but it is not automatically equivalent to a production API Gateway.
+2.2 What is service-to-service communication?
+Suppose a user asks:
+"Summarize the uploaded company policy document."
+The AI Gateway needs to communicate with several internal services:
+1.	Authentication Service.
+2.	Tenant Service.
+3.	Document/RAG Service.
+4.	Model Router.
+5.	LLM Provider.
+6.	Usage Service.
+There are two major communication approaches.
+A. Synchronous communication
+One service directly calls another and waits for the response.
+Example:
+AI Gateway
+    |
+    | HTTP Request
+    v
+RAG Service
+    |
+    | HTTP Request
+    v
+LLM Service
+    |
+    | Response
+    v
+AI Gateway
+Technologies:
+•	REST APIs.
+•	HTTP.
+•	gRPC.
+Use synchronous communication when the caller needs the result immediately.
+B. Asynchronous communication
+A service publishes a message to a queue or event broker. Another service processes it later.
+Document API
+     |
+     | Publish job
+     v
+ Message Broker
+     |
+     v
+Document Worker
+     |
+     v
+Vector Database
+Technologies:
+•	Celery.
+•	Redis.
+•	RabbitMQ.
+•	Apache Kafka.
+Use asynchronous communication when work is long-running or does not need to finish before the initial API response.
+2.3 REST vs gRPC vs messaging
+Feature	REST	gRPC	Message broker
+Communication	HTTP APIs	RPC over HTTP/2	Async messages
+Data format	Usually JSON	Protocol Buffers	Configurable
+Response	Usually immediate	Usually immediate	Usually later
+Best use	Public APIs	Internal low-latency APIs	Background jobs/events
+Example	FastAPI	gRPC services	Celery/RabbitMQ
+When should you use gRPC?
+Imagine the AI Gateway calls an internal Model Router thousands of times per minute.
+gRPC can provide:
+•	Strongly typed contracts.
+•	Efficient binary serialization.
+•	Streaming support.
+•	HTTP/2 communication.
+But it introduces additional tooling and debugging complexity. REST remains perfectly reasonable for many internal services.
+2.4 Practical implementation: service-to-service HTTP
+Let's create a small service communication example using FastAPI and HTTPX.
+This is a standalone learning example. It does not replace your existing project files.
+Step 1: Install HTTPX
+Open the VS Code terminal:
+python -m pip install httpx
+Step 2: Create a folder
+AIPlatformGateway/
+│
+├── internal_services/
+│   ├── __init__.py
+│   ├── model_router_api.py
+│   └── ai_gateway_client.py
+Step 3: Create internal_services/model_router_api.py
+</>Python
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI(
+    title="Model Router Internal Service"
+)
+
+
+class ModelRequest(BaseModel):
+    task_type: str
+    prompt: str
+
+
+class ModelResponse(BaseModel):
+    selected_model: str
+    provider: str
+    task_type: str
+
+
+@app.post("/internal/route-model")
+def route_model(request: ModelRequest):
+
+    if request.task_type == "simple":
+        selected_model = "fast-model"
+
+    elif request.task_type == "reasoning":
+        selected_model = "quality-model"
+
+    else:
+        selected_model = "general-model"
+
+    return ModelResponse(
+        selected_model=selected_model,
+        provider="openai",
+        task_type=request.task_type
+    )
+
+Step 4: Create internal_services/ai_gateway_client.py
+</>Python
+import httpx
+
+
+MODEL_ROUTER_URL = "http://127.0.0.1:8001"
+
+
+async def get_model_selection(
+    task_type: str,
+    prompt: str
+):
+
+    payload = {
+        "task_type": task_type,
+        "prompt": prompt
+    }
+
+    async with httpx.AsyncClient(
+        timeout=10.0
+    ) as client:
+
+        response = await client.post(
+            f"{MODEL_ROUTER_URL}/internal/route-model",
+            json=payload
+        )
+
+        response.raise_for_status()
+
+        return response.json()
+
+
+
+Step 5: Run the Model Router
+Open Terminal 1:
+python -m uvicorn internal_services.model_router_api:app --host 127.0.0.1 --port 8001 --reload
+Step 6: Test the internal API
+Open:
+http://127.0.0.1:8001/docs
+Test:
+</>JSON
+{
+  "task_type": "reasoning",
+  "prompt": "Design a distributed AI platform"
+}
+
+
+Expected response:
+</>JSON
+{
+  "selected_model": "quality-model",
+  "provider": "openai",
+  "task_type": "reasoning"
+}
+
+
+Step 7: Use the client
+You can call get_model_selection() from an async route in your main FastAPI application.
+For example:
+</>Python
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from internal_services.ai_gateway_client import (
+    get_model_selection
+)
+
+router = APIRouter()
+
+
+class AIRequest(BaseModel):
+    task_type: str
+    prompt: str
+
+
+@router.post("/internal-test")
+async def internal_test(
+    request: AIRequest
+):
+
+    result = await get_model_selection(
+        task_type=request.task_type,
+        prompt=request.prompt
+    )
+
+    return {
+        "status": "success",
+        "routing": result
+    }
+
+
+Register this router in your existing application only if you want to test it.
+Production security
+Do not expose internal service endpoints publicly without protection. Use service authentication, network policies, timeouts, authorization and appropriate request limits. Never pass user-controlled model names directly into a provider call.
+Part 3 – Database scaling in distributed systems
+(60–95 minutes)
+A distributed AI platform may receive thousands or millions of requests.
+A single database can eventually become a bottleneck.
+Let's understand the main scaling techniques.
+3.1 Vertical scaling
+Vertical scaling means increasing the resources of a single database server.
+For example:
+Vertical scaling
+Before
+4 CPU · 16 GB RAM
+After
+16 CPU · 64 GB RAM
+More compute resources on the same database instance.
+Advantages:
+•	Simple.
+•	No application-level sharding.
+•	Often the easiest first optimization.
+Disadvantages:
+•	Hardware limits.
+•	Higher cost at larger sizes.
+•	Still a single database failure domain unless separately protected.
+3.2 Horizontal scaling
+Horizontal scaling means distributing workloads across multiple database servers.
+For example, read replicas.
+PostgreSQL primary and read replicas
+Primary PostgreSQL
+INSERT · UPDATE · DELETE
+Replication
+Read Replica 1
+Reports and analytics
+Read Replica 2
+Read-heavy requests
+A primary database handles writes, while replicas can serve read queries.
+Example:
+Operation	Database
+Create AI request	Primary
+Update request status	Primary
+Read request history	Replica
+Usage dashboard	Replica
+User registration	Primary
+Important: Replication can be asynchronous. A recent write may not immediately appear on a read replica.
+If a user creates a document and immediately requests it, read-after-write consistency may require reading from the primary or using an appropriate consistency strategy.
+3.3 Database partitioning
+Partitioning divides a large table into smaller logical pieces.
+Imagine your ai_requests table has 500 million records.
+Searching all records may become expensive.
+You can partition by date.
+Example:
+</>SQL
+CREATE TABLE ai_requests (
+    id UUID NOT NULL,
+    tenant_id INTEGER NOT NULL,
+    model VARCHAR(100),
+    created_at TIMESTAMP NOT NULL,
+    total_tokens INTEGER DEFAULT 0,
+    PRIMARY KEY (id, created_at)
+)
+PARTITION BY RANGE (created_at);
+
+
+Create monthly partitions:
+</>SQL
+CREATE TABLE ai_requests_2026_11
+PARTITION OF ai_requests
+FOR VALUES FROM ('2026-11-01')
+TO ('2026-12-01');
+
+CREATE TABLE ai_requests_2026_12
+PARTITION OF ai_requests
+FOR VALUES FROM ('2026-12-01')
+TO ('2027-01-01');
+
+When querying:
+</>SQL
+SELECT *
+FROM ai_requests
+WHERE created_at >= '2026-11-01'
+AND created_at < '2026-12-01';
+
+
+PostgreSQL can eliminate irrelevant partitions through partition pruning.
+Important: Partitioning is not automatically faster for every workload. Choose partition keys based on query patterns, data volume and retention requirements.
+3.4 Sharding
+Sharding distributes data across separate databases.
+For example:
+AI Platform
+│
+├── Shard 1
+│   ├── Tenant 1
+│   ├── Tenant 2
+│   └── Tenant 3
+│
+├── Shard 2
+│   ├── Tenant 4
+│   ├── Tenant 5
+│   └── Tenant 6
+│
+└── Shard 3
+    ├── Tenant 7
+    ├── Tenant 8
+    └── Tenant 9
+A shard key determines where a record is stored.
+Possible shard keys:
+•	Tenant ID.
+•	Customer ID.
+•	Region.
+•	A hash of tenant ID.
+Partitioning vs sharding
+Feature	Partitioning	Sharding
+Data distribution	Logical table partitions	Separate database nodes
+Main purpose	Manage large tables	Distribute data and load
+Complexity	Moderate	High
+Cross-partition queries	Often simpler	More complicated
+Operations	Usually one DB cluster	Multiple DBs/clusters
+Interview tip: Do not introduce sharding prematurely. First optimize indexes, queries, connection pooling, caching and read replicas.
+Part 4 – Event-driven architecture
+(95–125 minutes)
+This is particularly important for AI platforms because document processing, embedding generation and usage tracking often happen asynchronously.
+4.1 What is event-driven architecture?
+In event-driven architecture, services communicate by publishing and consuming events.
+An event describes something that has happened.
+Examples:
+•	DocumentUploaded
+•	DocumentIndexed
+•	AIRequestCompleted
+•	UsageRecorded
+•	TenantCreated
+•	PaymentReceived
+Example:
+Document Service
+       |
+       | DocumentUploaded
+       v
+    Message Broker
+       |
+       +----------------------+
+       |                      |
+       v                      v
+ Ingestion Worker       Audit Service
+       |
+       v
+ Embedding Service
+       |
+       v
+ Vector Database
+       |
+       v
+ DocumentIndexed event
+The Document Service does not need to know every internal detail of the downstream processing services.
+4.2 Message broker concepts
+A message broker helps services exchange messages reliably.
+Two common choices:
+ 
+https://medium.com/%40kaloyanmanev/how-to-run-rabbitmq-in-docker-compose-e5baccc3e644
+RabbitMQ
+Queues, acknowledgements, routing, retries and dead-letter exchanges.
+A Developer’s Guide to Apache Kafka: From Basics to Architecture in One Read - DEV Community
+Apache Kafka
+Durable event streams, partitions, consumer groups and replay.
+Feature	RabbitMQ	Kafka
+Primary pattern	Message broker	Event streaming
+Message handling	Queue and routing	Partitioned log
+Message replay	Not its main design	Core capability
+Ordering	Queue-level considerations	Within a partition
+Typical use	Background tasks	Large event streams
+Learning curve	Moderate	Higher
+Celery with Redis or RabbitMQ is suitable for the background jobs you have already implemented.
+Kafka becomes useful when you need high-throughput event streams, multiple independent consumers, replay and longer-lived event histories.
+4.3 Event example
+Imagine a document is uploaded.
+The Document Service publishes:
+</>JSON
+{
+  "event_id": "evt_1001",
+  "event_type": "DocumentUploaded",
+  "tenant_id": 101,
+  "document_id": "doc_5001",
+  "storage_key": "tenant-101/policy.pdf",
+  "created_at": "2026-11-27T10:00:00Z"
+}
+
+
+The ingestion worker consumes the event and begins processing.
+After indexing completes, another event is published:
+</>JSON
+{
+  "event_id": "evt_1002",
+  "event_type": "DocumentIndexed",
+  "tenant_id": 101,
+  "document_id": "doc_5001",
+  "status": "completed"
+}
+
+
+The notification service, audit service and document status service can consume the event independently.
+4.4 Important distributed messaging concepts
+1. Acknowledgement
+The consumer tells the broker that a message has been successfully processed.
+2. Retry
+If a temporary failure occurs, the task can be attempted again.
+3. Dead-letter queue
+Messages that repeatedly fail can be routed to a separate queue for investigation and controlled reprocessing.
+4. Idempotency
+A message may be delivered more than once. Processing it again should not create duplicate effects.
+For example, do not index the same document chunks repeatedly every time a job is retried.
+5. Eventual consistency
+Different services may not reflect an update at exactly the same time.
+For example:
+•	Document status changes to uploaded.
+•	Worker starts processing.
+•	Vector indexing finishes.
+•	Document status becomes indexed.
+The system is eventually consistent because the services converge on the completed state over time.
+Part 5 – Distributed system reliability and failure handling
+(125–155 minutes)
+Distributed systems introduce failure scenarios that do not normally appear in a simple single-process application.
+5.1 Partial failure
+Imagine this architecture:
+AI Gateway
+    |
+    v
+RAG Service
+    |
+    v
+Vector Database
+    |
+    v
+LLM Provider
+    |
+    v
+Usage Service
+Suppose the LLM responds successfully, but the Usage Service is unavailable.
+What should happen?
+Possible approaches:
+•	Return the successful AI response and record usage through a durable event.
+•	Retry usage persistence asynchronously.
+•	Store a pending usage event for reconciliation.
+•	Alert if usage events are not processed.
+Do not necessarily fail the user's AI request just because an independent analytics or billing pipeline is temporarily unavailable.
+However, if the usage record is required to enforce a hard prepaid quota, you need a stronger reservation or accounting design before sending the LLM request.
+5.2 Distributed system failure patterns
+Failure	Possible solution
+Service unavailable	Timeout and circuit breaker
+Message delivered twice	Idempotency
+Queue backlog	Scale workers
+Database unavailable	Connection management and recovery
+Network partition	Controlled failure and recovery
+Provider rate limiting	Backoff and quota-aware routing
+Duplicate events	Event ID deduplication
+Partial transaction	Saga or outbox pattern
+5.3 What is the Saga pattern?
+A distributed transaction may involve multiple independent services.
+Example: An enterprise purchases additional AI credits.
+Billing Service
+      |
+      v
+Payment Service
+      |
+      v
+Credit Service
+      |
+      v
+Usage Service
+Suppose payment succeeds but credit allocation fails.
+You need a way to recover.
+The Saga pattern breaks a distributed business transaction into smaller steps, each with a compensating action when necessary.
+Example:
+Step	Action	Compensation
+1	Create purchase	Cancel purchase
+2	Process payment	Refund payment
+3	Allocate credits	Reverse allocation
+4	Record transaction	Mark transaction failed/reversed
+Not every step has a perfect reversal. Some external side effects require manual reconciliation.
+Interview answer:
+"Saga is a way to manage long-running transactions across multiple services without holding one database transaction open across the entire workflow. It uses local transactions and compensating actions."
+5.4 What is the transactional outbox pattern?
+Suppose your Document Service does this:
+1.	Saves a document record in PostgreSQL.
+2.	Publishes a DocumentUploaded message to RabbitMQ.
+What happens if the database commit succeeds but the message publication fails?
+Your document exists, but no worker receives the job.
+The transactional outbox solves this problem.
+Document API
+     |
+     v
+PostgreSQL Transaction
+     |
+     +----------------------+
+     |                      |
+     v                      v
+Document Record        Outbox Event
+     |                      |
+     +----------+-----------+
+                |
+              COMMIT
+                |
+                v
+         Outbox Publisher
+                |
+                v
+          Message Broker
+                |
+                v
+         Document Worker
+Example table:
+</>SQL
+CREATE TABLE outbox_events (
+    id UUID PRIMARY KEY,
+    event_type VARCHAR(100) NOT NULL,
+    payload JSONB NOT NULL,
+    status VARCHAR(30) NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    published_at TIMESTAMP
+);
+
+
+The application inserts both the business record and event in the same database transaction.
+A separate publisher reads pending events and sends them to the broker.
+The publisher must be retryable and idempotent. Publishing and marking an event as published can itself fail between those steps, so consumers should still handle duplicate events.
+5.5 Distributed tracing
+Imagine a user request passes through:
+API Gateway
+   |
+   v
+AI Gateway
+   |
+   v
+RAG Service
+   |
+   v
+Vector Database
+   |
+   v
+LLM Provider
+   |
+   v
+Usage Service
+If the complete request takes 12 seconds, where is the delay?
+Without distributed tracing, you may only know that the API is slow.
+With distributed tracing, you can see the duration of each operation.
+Example:
+Operation	Duration
+API Gateway	50 ms
+Authentication	20 ms
+RAG retrieval	300 ms
+Prompt construction	30 ms
+LLM response	11,000 ms
+Usage persistence	100 ms
+The LLM provider is the dominant latency contributor.
+You have already studied OpenTelemetry in Day 33. Today, understand why tracing becomes essential as the platform grows into multiple services.
+Part 6 – Put everything together: Distributed AI Platform
+Here is the architecture you should now be able to explain in an interview.
+Distributed Enterprise AI Platform
+Web / Mobile / Enterprise API Clients
+API Gateway & Load Balancer
+TLS · Routing · Authentication · Rate limits
+Authentication Service
+Tenant Service
+AI Gateway Service
+Document Service
+AI and Processing Services
+Model Router
+RAG Service
+Embedding Service
+Usage Service
+Infrastructure and Data
+PostgreSQL
+Redis
+RabbitMQ / Kafka
+Object Storage
+Vector Database
+LLM Providers
+Cross-cutting observability
+Prometheus · Grafana · OpenTelemetry · Centralized logs
+Technology selection for this architecture
+Requirement	Suggested technology
+Public APIs	FastAPI
+API Gateway	Kong / NGINX / Cloud Gateway
+Authentication	JWT / OAuth 2.0
+Internal communication	REST / gRPC
+Background jobs	Celery
+Message broker	RabbitMQ / Redis
+Event streaming	Kafka
+Relational storage	PostgreSQL
+Caching	Redis
+Vector retrieval	pgvector / Qdrant
+File storage	S3 / Azure Blob
+Containers	Docker
+Orchestration	Kubernetes
+Metrics	Prometheus
+Dashboards	Grafana
+Tracing	OpenTelemetry
+Part 7 – Interview questions and answers
+7.1 Fifteen important questions	
+Interview revision
+1. What is the difference between monolithic and microservices architecture?
+A monolith is generally deployed as one application. Microservices are independently deployable services organized around business capabilities.
+2. Why would you start with a modular monolith?
+It reduces infrastructure and distributed-system complexity while preserving clear module boundaries that can later be extracted.
+3. What is an API Gateway?
+A centralized entry point that routes requests to backend services and may handle authentication, rate limiting, TLS termination and observability.
+4. REST vs gRPC: when would you use each?
+REST is widely compatible and convenient for public APIs. gRPC is useful for strongly typed, efficient internal RPC and streaming.
+5. What is synchronous communication?
+The caller waits for the target service to complete the operation and return a response.
+6. What is asynchronous communication?
+The producer sends a message or event without waiting for the consumer to finish processing it.
+7. What is database replication?
+Maintaining copies of data on other database nodes to support availability and read scaling.
+8. What is database partitioning?
+Dividing a large table into smaller partitions according to a partition key, such as date.
+9. What is sharding?
+Distributing data across separate database nodes based on a shard key.
+10. What is eventual consistency?
+Replicas or services may temporarily disagree, but they converge to a consistent state after updates propagate.
+11. What is event-driven architecture?
+An architecture where services publish events and other services consume them to react to business changes.
+12. RabbitMQ vs Kafka?
+RabbitMQ is commonly used for task queues and routing. Kafka is a distributed event-streaming platform designed for durable, partitioned streams and replay.
+13. What is the Saga pattern?
+A sequence of local transactions across services with compensating actions for recovery.
+14. What is the transactional outbox pattern?
+Writing a business record and an event record in one database transaction, then publishing the event separately.
+15. How do you troubleshoot latency across microservices?
+Use distributed tracing to identify slow spans, then inspect service metrics, logs, dependencies, database queries and external provider latency.
+7.2 Practical system design scenario
+The interviewer gives you this situation:
+Our AI platform serves 50 enterprise tenants. A document upload service publishes ingestion jobs to RabbitMQ. Suddenly, workers stop processing jobs. The API continues accepting uploads, but the queue grows continuously. Users complain that their documents are not searchable.
+How would you investigate?
+A strong answer should cover:
+1.	Check queue depth and oldest message age.
+2.	Check worker health and logs.
+3.	Check whether workers can connect to RabbitMQ.
+4.	Inspect failed messages and retry behavior.
+5.	Check embedding provider availability and rate limits.
+6.	Verify database and vector database connectivity.
+7.	Control new ingestion traffic if backlog becomes unsafe.
+8.	Scale workers only after identifying the bottleneck.
+9.	Check idempotency before replaying failed jobs.
+10.	Monitor recovery until the queue backlog returns to normal.
+Important: Simply adding more workers can make the problem worse if the actual bottleneck is an embedding provider quota or database connection limit.
+Part 8 – Day 37 practical assignment
+Today's deliverable
+Create:
+D:\Gaurev\Projects\AIPlatformGateway\docs\DAY37_DISTRIBUTED_SYSTEM_DESIGN.md
+Use this template:
+</>Markdown
+
+# Day 37 - Distributed System Design
+
+## 1. Architecture Choice
+- Modular monolith or microservices?
+- Why?
+
+## 2. Service Boundaries
+- Authentication Service
+- Tenant Service
+- AI Gateway
+- Model Router
+- Document Service
+- RAG Service
+- Usage Service
+
+## 3. API Gateway
+- Responsibilities
+- Routing
+- Authentication
+- Rate limiting
+
+## 4. Service Communication
+- REST vs gRPC
+- Synchronous vs asynchronous
+- Service-to-service security
+
+## 5. Database Scaling
+- Vertical scaling
+- Read replicas
+- Partitioning
+- Sharding
+
+## 6. Event-Driven Architecture
+- DocumentUploaded event
+- DocumentIndexed event
+- UsageRecorded event
+
+## 7. Distributed Reliability
+- Retry
+- Timeout
+- Circuit breaker
+- Idempotency
+- Dead-letter queue
+
+## 8. Data Consistency
+- Eventual consistency
+- Transactional outbox
+- Saga pattern
+
+## 9. Observability
+- Logs
+- Metrics
+- Distributed traces
+
+## 10. Architecture Trade-offs
+Explain at least five decisions.
+
+
+Assignment checklist
+Day 37 progress
+0%
+Explain modular monolith vs microservices
+Define at least 6 service boundaries
+Design an API Gateway flow
+Explain REST vs gRPC
+Design primary and read replica database architecture
+Explain partitioning vs sharding
+Define 3 business events
+Explain transactional outbox
+Explain Saga pattern
+Design a distributed failure recovery strategy
+0 of 10 completed.
+Day 37 – Final revision
+You should now be able to explain these concepts without referring to notes:
+Concept	Key takeaway
+Modular monolith	Simpler starting architecture
+Microservices	Independent business capabilities
+API Gateway	Centralized entry point
+gRPC	Efficient internal RPC
+RabbitMQ	Message queues
+Kafka	Distributed event streams
+Replication	Copies of database data
+Partitioning	Divide large tables
+Sharding	Distribute data across databases
+Saga	Distributed transaction coordination
+Outbox	Reliable event publishing
+Eventual consistency	Temporary inconsistency with convergence
+Tomorrow – Day 38: Advanced System Design: High Availability, Fault Tolerance, Disaster Recovery, Multi-Region Architecture, Active-Active vs Active-Passive deployment, and designing an AI platform that survives infrastructure failures.
+The biggest lesson today: a distributed system is not simply multiple services running separately. It is a system in which you must deliberately manage communication failures, data consistency, duplicate messages, independent scaling and recovery.

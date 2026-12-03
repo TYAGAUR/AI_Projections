@@ -1,0 +1,145 @@
+45 days job interview preparation plan
+What you will be able to demonstrate
+By Day 45, aim to have:
+•	Written and debugged Python code independently for common interview problems.
+•	Built a FastAPI service that calls an LLM and validates structured outputs.
+•	Implemented a small RAG pipeline with document ingestion and retrieval.
+•	Containerized an application with Docker and deployed it.
+•	Added authentication, logging, tests, configuration management and error handling.
+•	Designed an AI platform architecture covering model access, tenant isolation, observability, cost controls and reliability.
+•	Practiced explaining technical trade-offs as a Development Architect.
+Realistic expectation: 45 days can prepare you for junior-to-mid-level hands-on AI platform interviews and some architecture-oriented roles, depending on your starting point. Senior platform roles may additionally require substantial production infrastructure experience, particularly with Kubernetes, cloud services and distributed systems.
+Your flagship project
+Build one AI Platform Gateway throughout the 45 days. 
+Build an AI Platform Gateway: a small service that provides one controlled entry point to AI capabilities, rather than letting every application call model providers independently.
+It will be a centralized service through which applications can securely access AI models and doc intel capabilities.
+ 
+		
+Client applications			Authenticated requests
+FastAPI AI Gateway	Validation, authentication, quotas
+AI services	Model routing, LLM calls, RAG
+Model provider + vector database	Generation, embeddings and retrieval
+PostgreSQL	Users, usage and configuration  
+Observability	Logs, latency and errors
+					
+Recommended stack:
+•	Core: Python, FastAPI, Pydantic, SQLAlchemy, PostgreSQL
+•	AI: OpenAI-compatible API integration, embeddings, RAG, FAISS or ChromaDB
+•	Infrastructure: Docker, Git, GitHub Actions, deployment on a cloud platform
+•	Operations: pytest, structured logging, metrics, timeouts, retries and rate limiting
+•	Advanced concepts: Redis, Kubernetes, secrets management and multi-tenant architecture
+Do not attempt to implement every advanced technology in production during this 45-day period. Implement the core gateway properly and demonstrate advanced infrastructure through a small prototype or clear design explanation.
+Use Python, FastAPI, PostgreSQL, an LLM API, FAISS or ChromaDB, Docker, GitHub Actions and a cloud deployment platform.
+Keep Kubernetes and advanced infrastructure to a conceptual level until the core application works.
+Weekly assessment tracker
+Use this checklist to ensure you are building real skills rather than just completing lessons.
+Weekly progress
+Week 1			Solve Python problems independently 
+Week 2			Build and test a FastAPI service 
+Week 3			Integrate and debug an LLM 
+Week 4			Build a grounded RAG pipeline 
+Week 5			Deploy and operate the AI service 
+Week 6			Complete a system design mock 
+Week 1 — Python fundamentals and problem solving	Days 1–7
+Day	Coding exercise	Interview question
+1	Create a Python project and build a calculator	What are Python's basic data types?
+2	Count word frequency using dictionaries	List vs tuple vs set
+3	Build a login-attempt simulator using loops	What is the difference between return and print?
+4	Sort and filter API usage records	What are comprehensions and lambda functions?
+5	Parse JSON and handle invalid input	How do exceptions work?
+6	Create an AIProvider class	Inheritance vs composition
+7	Solve five short Python problems independently	Explain time complexity
+Project task: create your repository, Python environment and initial application structure.
+Weekly assessment: solve five Python problems without tutorials. Target at least four correct solutions.
+Week 2 — Python for backend and APIs development		Days 8–14
+Day	Coding exercise	Interview question
+8	Organize Python modules and imports	What is a virtual environment?
+9	Call a public API and process JSON	GET vs POST
+10	Build FastAPI health and echo endpoints	What is request validation?
+11	Add Pydantic models and error handling	What is dependency injection?
+12	Write an asynchronous mock-provider call	Async vs synchronous code
+13	Create SQLite tables and perform CRUD	What are indexes and transactions?
+14	Build a complete validated API	Explain an HTTP request lifecycle
+Project task: implement a working FastAPI service with health checks, request validation and tests.
+Weekly assessment: build a small API that accepts a request, validates it, stores data and returns the correct response.
+Week 3 — AI fundamentals and LLM integration		Days 15–21
+Day	Coding exercise	Interview question
+15	Analyze a CSV with Pandas	When would you use Pandas?
+16	Train a simple classification model	Classification vs regression
+17	Calculate precision and recall	What is overfitting?
+18	Estimate token usage for prompts	What is a context window?
+19	Build an LLM generation endpoint	How do you validate model output?
+20	Compare text embeddings	What is cosine similarity?
+21	Integrate an LLM with FastAPI	How do you handle provider failures?
+Project task: build a /generate endpoint that calls an LLM and returns structured responses.
+Weekly assessment: demonstrate an LLM endpoint with input validation, error handling and secure API-key config.
+Week 4 — RAG, persistence and AI gateway features and platform security		Days 22–28
+Day	Coding exercise	Interview question
+22	Extract and chunk PDF text	Why do we chunk documents?
+23	Store embeddings and retrieve similar chunks	What is a vector database?
+24	Build a basic RAG pipeline	RAG vs fine-tuning
+25	Add source references to answers	How do you reduce hallucinations?
+26	Persist users and usage records with SQLAlchemy	SQL database vs vector database
+27	Add authentication and request quotas	Authentication vs authorization
+28	Test document retrieval and tenant isolation	How do you prevent data leakage?
+Project task: build document Q&A behind your gateway, with citations and protected endpoints.
+Weekly assessment: upload a document, retrieve relevant chunks and return a grounded answer with source references.
+Week 5 — AI platform operations, Infrastructure and production engineering		Days 29–35
+Day	Coding exercise	Interview question
+29	Create a common interface for AI providers	Why use provider abstraction?
+30	Implement timeouts and retry logic	When can retries worsen an outage?
+31	Containerize your API with Docker	Image vs container
+32	Automate tests using GitHub Actions	What should CI validate?
+33	Add structured logs and latency tracking	Logs vs metrics vs traces
+34	Prototype caching or a background job	When should an AI response be cached?
+35	Deploy and test the service	How do you deploy an AI service safely?
+Project task: deploy your application with Docker, automated tests, structured logs and provider error handling.
+Weekly assessment: demonstrate that the application can recover from provider failures and that its deployment and tests work reliably.
+Week 6 — AI system design, scaling and interview simulations		Days 36–42
+Day	Coding or design exercise	Interview question
+36	Draw your AI gateway architecture	Design a shared AI platform
+37	Implement tenant identifiers and isolation	How do you prevent cross-tenant leakage?
+38	Create a basic Kubernetes deployment configuration	Docker vs Kubernetes
+39	Build a small AI quality and cost evaluation	How do you measure AI quality?
+40	Threat-model the gateway	How do you secure AI services?
+41	Load-test a small endpoint	How would you handle 1,000 concurrent requests?
+42	Complete a system design mock interview	Explain your architecture and trade-offs
+Project task: complete the README, architecture diagram, API documentation, deployment instructions and demo.
+Weekly assessment: present a 10-minute system design and explain how you would scale, secure and monitor the platform.
+Final 3 days — Interview readiness			Days 43–45
+Day		Focus	Assessment
+43		Python, SQL and debugging	Timed 60-minute coding test
+44		AI platform system design and behavioral questions	45-minute design mock
+45		Full interview simulation and revision	Explain your project and technical decisions
+Do not add new frameworks during these final days. Focus on the questions you could not answer during practice.
+Weekly assessments and pass criteria
+Do not move forward until you can actually implement and explain it.
+Week 1: Python fundamentals
+Write functions, loops and dictionary operations without notes
+Handle exceptions and parse JSON
+Explain a class and basic time complexity
+
+Week 2: Backend APIs
+Build and test a FastAPI service
+Validate inputs and return proper status codes
+Explain async, SQL and dependency injection
+
+Week 3: LLM integration
+Call an LLM using environment-based credentials
+Validate structured output and handle failures
+Explain tokens, embeddings and evaluation
+
+Week 4: RAG and access control
+Ingest and retrieve document chunks
+Return grounded answers with source references
+Demonstrate authentication and tenant checks
+
+Week 5: Platform operations
+Build and run the Docker image
+Run automated tests in CI
+Demonstrate logs, timeouts and retry behavior
+
+Week 6: System design
+Draw an AI gateway architecture
+Explain scaling, security and cost controls
+Complete a mock interview with clear trade-offs

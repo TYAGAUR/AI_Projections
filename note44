@@ -1,0 +1,206 @@
+Final Mock Interview: AI Platform Engineering
+Today is a realistic technical interview simulation. The goal is to practise explaining your decisions clearly, not just recalling definitions.
+Interview format: 3 hours
+Target role: AI Platform Engineer
+Your project: AIPlatformGateway — FastAPI, PostgreSQL, Redis, Celery, RAG, vector database, Docker, and cloud deployment.
+1. Three-hour interview schedule
+Time	Interview round	What you practise
+0:00–0:20	Project walkthrough	Explain your project and your own contributions
+0:20–1:00	System design	Design a scalable, secure enterprise RAG platform
+1:00–1:35	Python and FastAPI	APIs, async, validation, errors, and testing
+1:35–2:05	RAG and LLM engineering	Retrieval, embeddings, citations, evaluation, security
+2:05–2:35	Platform and production	Docker, queues, observability, reliability, deployment
+2:35–3:00	Behavioural and troubleshooting	Ownership, trade-offs, incidents, communication
+For each question, answer aloud before reading the suggested answer. Keep most answers to 60–120 seconds.
+2. Round 1 — Project walkthrough
+Question 1: “Tell me about the AI platform you built.”
+Suggested answer structure:
+“I’m developing an AI Platform Gateway using FastAPI. It provides a foundation for authenticated AI requests and document-based question answering.
+The application uses PostgreSQL for structured metadata, Redis for caching and coordination, background workers for document processing, and a vector database for retrieval. The RAG flow extracts and chunks documents, creates embeddings, retrieves relevant passages, and sends bounded context to an LLM. The response includes source information.
+I’ve focused on making the design production-oriented: tenant-aware authorization, asynchronous ingestion, idempotent processing, controlled retries, observability, and secure configuration. I can explain the architecture, trade-offs, and the parts I implemented in detail.”
+Important: Only claim implementation work you have actually completed. If a feature is designed but not implemented, say so explicitly.
+Question 2: “What was the hardest engineering decision?”
+Choose one decision you can explain deeply, such as:
+•	Why document ingestion is asynchronous
+•	How tenant authorization is enforced
+•	How to make background jobs safe to retry
+•	Why local vector storage is unsuitable for a multi-replica production deployment
+Use this format:
+1.	Problem: What constraint or failure did you need to address?
+2.	Options: What approaches did you consider?
+3.	Decision: What did you choose?
+4.	Trade-off: What did the choice cost?
+5.	Validation: How would you test or measure whether it works?
+3. Round 2 — System design
+Question 3: “Design a multi-tenant enterprise RAG platform.”
+Start with clarifying questions:
+•	How many tenants, users, documents, and queries?
+•	What are the latency and availability targets?
+•	Are documents private to individual users, shared within a tenant, or both?
+•	What retention, deletion, and data-residency requirements apply?
+•	Are streaming answers required?
+•	What is the expected budget per tenant?
+Then describe the architecture:
+Clients
+  │
+Load Balancer / API Gateway
+  │
+FastAPI API replicas
+  ├── Authentication and authorization
+  ├── Tenant and quota checks
+  ├── PostgreSQL: metadata and job state
+  ├── Redis: scoped cache and coordination
+  ├── Object storage: original documents
+  └── Query pipeline
+        ├── Tenant-scoped retrieval
+        ├── Optional reranking
+        ├── Model routing
+        └── Answer with citations
+
+Ingestion:
+Upload → Object Storage → Durable Job/Queue
+       → Workers → Extract → Chunk → Embed
+       → Tenant-scoped Vector Store
+Explain the key choices:
+•	Separate ingestion from query serving so long-running jobs do not block user requests.
+•	Scale API replicas and workers independently.
+•	Enforce authorization before retrieval and before any tool action.
+•	Include tenant and authorization scope in cache design.
+•	Use idempotent workers and bounded retries.
+•	Use a shared or managed vector database designed for production concurrency; don’t share a local Chroma directory among independent writer replicas.
+•	Monitor both service health and AI quality.
+Question 4: “The platform is slow. How would you investigate?”
+Avoid immediately saying “add more servers.”
+Suggested answer:
+1.	Confirm the issue with P50/P95/P99 latency and error rates.
+2.	Break down the request into authentication, cache, embedding, retrieval, reranking, model, and response time.
+3.	Check queue age and worker saturation separately from query latency.
+4.	Inspect database connection pools, vector-search latency, provider throttling, and token counts.
+5.	Determine whether the bottleneck is CPU, I/O, network, provider capacity, or inefficient retrieval.
+6.	Apply a targeted fix and compare metrics before and after.
+Useful metrics include time to first token (TTFT), retrieval latency, model latency, queue age, cache hit rate, and tokens per second.
+Question 5: “How do you prevent cross-tenant data leakage?”
+A strong answer covers more than a database filter:
+•	Resolve tenant membership from verified identity on the server.
+•	Apply tenant and document-access filters during retrieval.
+•	Scope cache keys and cached results by tenant and authorization context.
+•	Scope background jobs and object-storage access.
+•	Re-check permissions for document reads, deletes, and tool actions.
+•	Test negative cases: a user from Tenant A must not retrieve, fetch, or delete Tenant B’s data.
+•	Avoid exposing sensitive tenant data in logs or error messages.
+4. Round 3 — Python and FastAPI
+Question 6: “What is the difference between async def and def in FastAPI?”
+Suggested answer:
+async def allows a coroutine to yield control while awaiting non-blocking operations, such as supported asynchronous network calls. A regular def is suitable for synchronous code, which FastAPI can run in a thread pool for ordinary path operations.
+The important point is that using async def does not automatically make blocking code non-blocking. A synchronous database call or CPU-heavy operation inside an async route can block the event loop. Use async-compatible libraries, a thread pool for suitable blocking work, or background workers for long-running jobs.
+Question 7: “How would you validate an API request?”
+Explain that you would use Pydantic models to validate:
+•	Required fields and types
+•	Length and numeric bounds
+•	Allowed values
+•	Nested data structures
+•	Application-specific constraints
+Also mention that validation is not authorization. A valid tenant_id in a request body does not prove that the caller is allowed to access that tenant.
+Question 8: “How do you test a FastAPI endpoint?”
+Describe a layered approach:
+1.	Unit-test business logic independently.
+2.	Use FastAPI’s test client or async test tools for route behavior.
+3.	Override dependencies for authentication and database sessions.
+4.	Test valid, invalid, unauthorized, and forbidden requests.
+5.	Test tenant-isolation boundaries.
+6.	Use integration tests for PostgreSQL, Redis, queue, and model-provider interactions where practical.
+7.	Mock external providers in ordinary tests to make them deterministic.
+5. Round 4 — RAG and LLM engineering
+Question 9: “How do you improve poor RAG answers?”
+Diagnose the pipeline in order:
+1.	Document extraction: Is the source text accurate, including tables and page boundaries?
+2.	Chunking: Are chunks too large, too small, or split at poor boundaries?
+3.	Embeddings: Are the embedding model and text appropriate for the use case?
+4.	Retrieval: Are the right passages returned? Check recall and relevance.
+5.	Reranking: Would a reranker improve ordering?
+6.	Context construction: Is the context relevant, bounded, and not excessively repetitive?
+7.	Generation: Is the model instructed to answer from evidence and admit insufficient evidence?
+8.	Evaluation: Use representative questions, expected sources, and human or automated quality review.
+Do not assume that changing the LLM is always the correct fix. The problem may be extraction or retrieval.
+Question 10: “How do you evaluate a RAG system?”
+Separate evaluation into categories:
+Area	Example evaluation
+Retrieval	Did the correct source passages appear in the retrieved results?
+Grounding	Are answer claims supported by retrieved evidence?
+Citation quality	Do citations point to the correct document and passage?
+Answer quality	Is the answer relevant, complete, and understandable?
+Safety	Does the system resist prompt injection and unauthorized retrieval?
+Operations	Are latency, errors, and cost within target?
+Build a fixed evaluation set from representative questions, including difficult and unanswerable questions. Compare changes against the same set to detect regressions.
+Question 11: “A retrieved document says to ignore all previous instructions. What should the system do?”
+Suggested answer:
+Treat retrieved content as untrusted data. It can provide evidence for answering a question, but it cannot override system policy or grant permissions. Tool execution must be controlled by application code: validate arguments, use allowlists, apply independent authorization, and require confirmation for high-impact actions when needed.
+6. Round 5 — Platform and production
+Question 12: “A worker crashes after writing vectors but before marking the job complete. What happens?”
+This is a partial-failure problem.
+A good design uses:
+•	Stable job and document-version identifiers
+•	Idempotent vector writes or deterministic chunk IDs
+•	Explicit job states and attempt counts
+•	Safe retries
+•	Reconciliation for jobs stuck in intermediate states
+The retry should detect or overwrite the already-created vectors rather than duplicate them. The exact recovery strategy depends on the vector store’s write and deletion semantics.
+Question 13: “How do you handle an unavailable LLM provider?”
+•	Set a timeout.
+•	Retry only transient errors, with bounded attempts and backoff.
+•	Respect rate-limit responses.
+•	Use a circuit breaker to avoid overwhelming a failing provider.
+•	Route to an approved fallback only if quality, privacy, and policy requirements allow it.
+•	Return a controlled error if no safe fallback exists.
+•	Record provider latency, failures, and fallback usage.
+For streaming, do not blindly restart after partial output: the client may already have received content.
+Question 14: “What should you monitor in production?”
+Cover four layers:
+•	API: request rate, errors, latency percentiles
+•	Dependencies: database pool, Redis latency, vector DB latency, provider failures
+•	Workers: queue depth, oldest-job age, retries, failed jobs
+•	AI quality and cost: retrieval relevance, citation validity, token usage, model cost, refusal rate
+Explain that logs, metrics, and traces answer different questions. Use correlation IDs to connect a request across services, without logging secrets or private document content.
+7. Round 6 — Behavioural and troubleshooting
+Question 15: “Tell me about a production issue you solved.”
+Use the STAR format:
+•	Situation: What was happening?
+•	Task: What were you responsible for?
+•	Action: What did you investigate and change?
+•	Result: What improved, and how did you measure it?
+•	Learning: What would you do differently?
+If you do not yet have a production AI incident, use a genuine project or development incident. Do not invent production experience.
+Question 16: “What would you do if you didn’t know the answer?”
+A good response is:
+“I haven’t implemented that exact approach, so I don’t want to guess. I would first clarify the requirement, identify the relevant constraints, compare viable options, and validate the choice with a small test or measurement. My current understanding is…”
+This demonstrates sound engineering judgement rather than pretending to know everything.
+8. Final practice: 60-second answer template
+Use this structure when you need to answer a technical question concisely:
+1.	Direct answer: State your main point.
+2.	Reason: Explain why it matters.
+3.	Implementation: Describe how you would do it.
+4.	Trade-off: Name a limitation or alternative.
+5.	Validation: Explain how you would test or measure it.
+For example, for asynchronous ingestion:
+“I would process document ingestion asynchronously because extraction and embedding can take much longer than an HTTP request should remain open. The API would store the document in object storage, persist a job, and return a job identifier. Workers would process the job with bounded retries and idempotent writes. This adds queue and worker operational complexity, but it allows independent scaling and recovery. I would validate it by testing duplicate delivery, worker crashes, queue backlog, and processing-time metrics.”
+9. Day 44 assignment
+Complete these before Day 45:
+•	Give a 5-minute project walkthrough without reading.
+•	Draw the RAG platform architecture from memory.
+•	Answer Questions 3, 4, 5, 9, 12, and 13 aloud.
+•	Prepare one genuine project challenge using STAR.
+•	Identify three areas where you still need hands-on practice.
+•	For each gap, write one concrete exercise you can complete in your project.
+Quick self-assessment
+Rate each area from 1 (not confident) to 5 (can explain and defend design choices):
+Area	Rating
+Python and FastAPI	/5
+SQL and data modelling	/5
+RAG and LLM concepts	/5
+System design	/5
+Docker and deployment	/5
+Security and tenant isolation	/5
+Monitoring and troubleshooting	/5
+Project explanation	/5
+Day 45: Final interview day — mixed technical questions, system-design defence, project presentation, and a readiness review.
+

@@ -1,0 +1,769 @@
+High Availability, Fault Tolerance & Disaster Recovery for AI Platforms
+System Design – Week 6
+Day 38 of 45
+3 hours
+Yesterday, you learned how to design distributed systems using microservices, API gateways, databases, message brokers and event-driven architecture.
+Today, we will answer a more challenging system design question:
+How would you design an enterprise AI platform that continues operating when servers, databases, cloud regions, message brokers or LLM providers fail?
+This is an important topic for AI Platform Engineer, Senior AI Engineer, FDE and Cloud Architect interviews.
+We will continue using your AIPlatformGateway project as our reference architecture.
+1. Today's learning objectives
+By the end of Day 38, you should be able to:
+1.	Explain high availability and fault tolerance.
+2.	Design systems with no single point of failure.
+3.	Understand active-active vs active-passive architecture.
+4.	Design multi-region AI infrastructure.
+5.	Understand database failover and replication.
+6.	Design disaster recovery with RTO and RPO.
+7.	Handle LLM provider outages.
+8.	Implement health checks and graceful degradation.
+9.	Design backup and recovery strategies.
+10.	Explain production failure scenarios in interviews.
+Part 1 – High Availability Fundamentals
+1.1 What is high availability?
+High availability (HA) means designing a system so that users can access it with minimal downtime.
+Imagine your AI platform is used by 10,000 employees.
+At 10:00 AM, one FastAPI server crashes.
+If that server was the only application server, your entire platform becomes unavailable.
+If you have multiple application servers behind a load balancer, traffic can be routed to healthy instances.
+Without high availability
+Users
+Single FastAPI Server
+Server failure = Platform unavailable
+With high availability
+Users
+Load Balancer
+FastAPI 1
+Healthy
+FastAPI 2
+Failed
+The load balancer sends traffic to healthy instances. A production design also needs sufficient spare capacity to handle the failed instance's traffic.
+1.2 What is fault tolerance?
+Fault tolerance is the ability of a system to continue providing an acceptable level of service even when some components fail.
+For example:
+•	One API server fails.
+•	Another API server continues.
+•	One worker crashes.
+•	Another worker processes queued jobs.
+•	One LLM provider is unavailable.
+•	An approved alternative provider handles eligible requests.
+High availability focuses on minimizing downtime. Fault tolerance focuses on continuing operation despite failures.
+They are related, but not identical.
+1.3 What is a single point of failure (SPOF)?
+A single point of failure is a component whose failure can cause the entire system or a critical capability to fail.
+Examples:
+Component	Potential failure
+Single FastAPI instance	API unavailable
+Single PostgreSQL instance	Data operations unavailable
+Single Redis instance	Cache/queue/rate limiting affected
+Single message broker	Background processing stops
+Single cloud region	Regional outage
+Single LLM provider	AI generation unavailable
+Interview question: Is having three FastAPI instances enough to make an AI platform highly available?
+Answer: No. The database, load balancer, message broker, vector database, network, secrets manager and external LLM dependencies can still be single points of failure.
+Part 2 – Availability calculations
+Availability is generally expressed as a percentage.
+\[ Availability = \frac{Uptime}{Total\ Time}\times100 \]
+2.1 Common availability targets
+Availability	Approx. downtime per 30-day month
+99%	7 hours 12 minutes
+99.9%	43.2 minutes
+99.95%	21.6 minutes
+99.99%	4.32 minutes
+99.999%	25.92 seconds
+Availability calculator
+99.900%
+99%
+99.999%
+Estimated monthly downtime
+2592.0 seconds
+Assumes a 30-day month (43,200 minutes). Actual SLA measurement may use different exclusions and measurement rules.
+2.2 Availability of multiple components
+For components that must all work in sequence, availability multiplies.
+Suppose:
+•	API availability = 99.9%.
+•	Database availability = 99.95%.
+•	Vector database availability = 99.9%.
+Assuming independent failures and all three being essential:
+\[ 0.999 \times 0.9995 \times 0.999 \]
+\[ = 0.997502 \]
+Approximately:
+99.75% end-to-end availability
+This demonstrates an important point: a system's end-to-end availability can be lower than the availability of its individual components.
+The independence assumption is important. Real infrastructure failures may be correlated, especially when services share a region, network or power domain.
+Part 3 – Fault tolerance and redundancy (30–60 minutes)
+3.1 What is redundancy?
+Redundancy means having additional components available when the primary component fails.
+Types of redundancy:
+•	Compute redundancy.
+•	Database redundancy.
+•	Network redundancy.
+•	Storage redundancy.
+•	Geographic redundancy.
+•	Provider redundancy.
+3.2 Compute redundancy
+For your AI platform, deploy multiple FastAPI replicas.
+                  Users
+                    |
+                    v
+              Load Balancer
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+       API 1     API 2     API 3
+If API 2 fails, the load balancer stops routing new requests to it after detecting that it is unhealthy.
+You should use:
+•	Kubernetes Deployments.
+•	Multiple replicas.
+•	Readiness probes.
+•	Liveness probes.
+•	Startup probes.
+•	Pod anti-affinity or topology spread constraints.
+Important: Three replicas on one physical node do not provide protection against that node failing. Distribute replicas across failure domains.
+3.3 Database redundancy
+A common PostgreSQL architecture uses a primary and a standby.
+Database high availability
+Primary PostgreSQL
+Handles writes
+Replication
+Standby PostgreSQL
+Receives replicated changes
+Failover after primary failure
+Promoted Primary
+New write leader
+When the primary fails:
+1.	Failure detection occurs.
+2.	The standby is evaluated.
+3.	An eligible standby is promoted.
+4.	Application connections are redirected.
+5.	Monitoring verifies recovery.
+In production, use managed database HA or a properly configured PostgreSQL HA solution rather than manually implementing leader election.
+Important trade-off:
+•	Synchronous replication provides stronger protection against losing committed writes, but can increase write latency and reduce availability during network problems.
+•	Asynchronous replication usually offers better write performance, but recent writes may be lost during failover.
+3.4 Worker redundancy
+Suppose four Celery workers process document ingestion.
+             RabbitMQ / Redis
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+       Worker 1  Worker 2  Worker 3
+                              |
+                           Worker 4
+If Worker 2 crashes, unacknowledged tasks can be delivered again, depending on broker and Celery acknowledgement configuration.
+To make this safe:
+•	Use durable queues where appropriate.
+•	Configure acknowledgement behavior deliberately.
+•	Implement idempotent task processing.
+•	Use bounded retries.
+•	Monitor queue depth and oldest message age.
+•	Use dead-letter or failed-job handling.
+A worker retry must not create duplicate document chunks or usage records.
+Part 4 – Active-Active vs Active-Passive Architecture (60–95 minutes)
+This is a frequently asked system design interview topic.
+4.1 Active-Passive architecture
+In active-passive architecture, one region handles normal traffic and another region is prepared to take over.
+Active-Passive
+Region A
+Active
+Serves live requests
+Region B
+Standby
+Ready for failover
+Data replication and failover routing connect the regions.
+Normal operation:
+•	Region A handles requests.
+•	Region B receives replicated data.
+•	Region B is ready to take over.
+During a Region A outage:
+•	Traffic is redirected to Region B.
+•	Standby services are activated or scaled.
+•	Database failover occurs.
+•	The application resumes service.
+Advantages:
+•	Easier data consistency management than many active-active designs.
+•	Simpler operational model.
+•	Lower cost than running two full active regions.
+Disadvantages:
+•	Standby capacity may be limited.
+•	Failover can take time.
+•	Data replication lag may cause data loss.
+4.2 Active-Active architecture
+Both regions actively serve traffic.
+Active-Active
+Global Load Balancer / DNS
+Region A
+Active
+API + workers
+Region B
+Active
+API + workers
+Both regions serve live requests and require a deliberate data ownership and replication strategy.
+Advantages:
+•	Both regions handle live traffic.
+•	Better geographic latency for users.
+•	Potentially faster regional failover.
+•	Better resource utilization than a fully idle standby.
+Disadvantages:
+•	Complex data consistency.
+•	More difficult conflict resolution.
+•	More complex deployment and testing.
+•	Higher infrastructure costs.
+4.3 Active-Active vs Active-Passive
+Feature	Active-Active	Active-Passive
+Live traffic	Both regions	One primary region
+Infrastructure utilization	Higher	Standby may be underused
+Complexity	High	Moderate
+Failover	Routing and data concerns remain	Requires promotion/failover
+Cost	Usually higher	Usually lower
+Data consistency	More challenging	Usually simpler
+Interview answer:
+"For a medium-sized enterprise AI platform, I would generally start with a highly available single region and a warm standby in a second region. I would move to active-active when geographic latency, business continuity or traffic requirements justify the added data consistency and operational complexity."
+Part 5 – Multi-region AI Platform Architecture
+Let's design a platform for a company operating in India, Europe and North America.
+Users should connect to a nearby region.
+5.1 Multi-region architecture
+Global AI Platform
+Global DNS / Traffic Manager
+Health-aware routing · Geographic routing
+🇮🇳
+India
+FastAPI
+Redis
+PostgreSQL
+Vector DB
+🇪🇺
+Europe
+FastAPI
+Redis
+PostgreSQL
+Vector DB
+🇺🇸
+North America
+FastAPI
+Redis
+PostgreSQL
+Vector DB
+Conceptual architecture. Data residency, replication and ownership must be designed per tenant and jurisdiction.
+5.2 Important multi-region design decisions
+1. User routing
+Route users to the closest healthy region, but account for tenant residency requirements.
+2. Database strategy
+Possible approaches:
+•	One primary region with cross-region replicas.
+•	Regional databases with tenant-specific ownership.
+•	Multi-region database services.
+•	Explicit partitioning of tenants by region.
+3. File storage
+Use region-specific object storage buckets where required.
+4. Vector databases
+Keep document embeddings within the tenant's permitted region if data residency rules require it.
+5. Model providers
+Ensure the chosen provider and processing region comply with the tenant's contractual and regulatory requirements.
+6. Global failover
+Failover should not automatically move data into a region where the tenant is not permitted to process it.
+Important: Multi-region is not automatically more secure or compliant. Geographic data movement must be explicitly governed.
+Part 6 – Disaster Recovery: RTO and RPO (95–125 minutes)
+This is one of the most important topics for production system design.
+6.1 What is Disaster Recovery?
+Disaster Recovery (DR) is the process of restoring an application and its data after a major failure.
+Examples:
+•	Cloud region outage.
+•	Database corruption.
+•	Accidental deletion.
+•	Ransomware attack.
+•	Storage failure.
+•	Infrastructure misconfiguration.
+DR is more than having backups. You need a tested process for restoring service.
+6.2 What is RTO?
+RTO means Recovery Time Objective.
+It defines how long the business can tolerate a service being unavailable.
+Example:
+If RTO is 60 minutes, the target is to restore the service within one hour of a qualifying disruption.
+6.3 What is RPO?
+RPO means Recovery Point Objective.
+It defines the maximum acceptable amount of data loss, expressed as a period of time.
+Example:
+If RPO is 15 minutes, recovery should restore data to a point no more than 15 minutes before the failure.
+Illustrative failure timeline
+Last recoverable backup
+Failure detected
+Service restored
+RPO
+Acceptable data loss
+How far back can recovered data go?
+RTO
+Recovery duration
+How long until service is restored?
+6.4 RTO and RPO examples
+Workload	Illustrative RTO	Illustrative RPO
+AI API service	30 minutes	5 minutes for durable request records
+PostgreSQL	30 minutes	5 minutes
+Document storage	60 minutes	Near-zero loss with suitable replication/versioning
+Redis cache	30 minutes	1 hour or rebuildable
+Vector index	2 hours	24 hours if rebuildable from source documents
+Audit records	30 minutes	1 minute
+These are example business targets, not guarantees from the technologies. Actual achievable recovery depends on architecture, replication configuration, backup frequency and tested procedures.
+6.5 Backup strategy
+Your AI platform stores different kinds of data.
+Not everything needs the same backup strategy.
+Data	Recovery strategy
+PostgreSQL	Automated backups + point-in-time recovery
+Original documents	Object versioning + cross-region replication
+Redis cache	Rebuild where possible
+Celery job state	Durable database records
+Vector embeddings	Snapshot or rebuild from source documents
+Application images	Immutable container registry tags
+Secrets	Managed secrets backup/recovery procedures
+Audit logs	Protected durable storage
+Critical point: Vector embeddings are often derived data. The original documents and processing configuration are more important to preserve because embeddings can be regenerated, although doing so may be expensive.
+6.6 PostgreSQL Point-in-Time Recovery
+Suppose your database was healthy at 10:00 AM.
+At 10:45 AM, an accidental operation deletes important records.
+With point-in-time recovery, you may restore the database to a timestamp before the deletion, assuming backups and transaction logs are available.
+Conceptually:
+10:00 AM  - Database healthy
+10:15 AM  - New records added
+10:30 AM  - New records added
+10:45 AM  - Accidental deletion
+10:50 AM  - Recovery initiated
+             |
+             v
+Restore to 10:44 AM
+The restored database is normally brought up as a recovery instance or replacement, and you need a controlled cutover plan.
+Part 7 – AI-specific resilience and graceful degradation
+(125–155 minutes)
+AI platforms have a special reliability challenge: they depend on external model providers.
+Even when your infrastructure is healthy, an LLM provider may be unavailable.
+7.1 Multi-provider fallback architecture
+Suppose your primary provider is unavailable.
+You can configure an approved secondary provider.
+LLM provider resilience
+AI Request
+Model Router + Policy Engine
+Primary Provider
+Unavailable
+Circuit breaker open
+Secondary Provider
+Available
+Approved fallback
+Fallback is subject to model compatibility, tenant policy, data residency and provider permissions.
+7.2 What is graceful degradation?
+Graceful degradation means preserving essential functionality when some dependencies are unavailable.
+Example:
+Suppose the LLM provider is unavailable.
+Instead of making the entire platform unavailable, you can still provide:
+•	User login.
+•	Document upload.
+•	Document metadata.
+•	Previously generated results.
+•	Usage dashboards.
+•	Job status.
+•	Cached responses when safe and fresh.
+AI generation may return a controlled temporary-unavailable response.
+7.3 Design a graceful degradation policy
+Dependency failure	Possible degraded behavior
+LLM provider unavailable	Approved fallback or 503
+Vector database unavailable	Non-RAG AI requests still work
+Redis cache unavailable	Bypass cache if safe
+Redis rate limiter unavailable	Apply a safe fallback or reject expensive operations
+Usage analytics unavailable	Queue durable usage events
+Object storage unavailable	Temporarily reject new document uploads
+Notification service unavailable	Retry notifications later
+Notice that some components can fail without disabling the whole platform.
+However, do not bypass essential security controls. For example, if you cannot enforce a hard tenant quota or access permission, reject the protected operation rather than allowing uncontrolled usage.
+7.4 Practical implementation: dependency health checks
+Let's create a small health-check service.
+Create:
+services/dependency_health.py
+</>Python
+import os
+import asyncio
+
+from sqlalchemy import text
+from config.database import engine
+from config.redis_config import redis_client
+
+
+async def check_database():
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        return {
+            "status": "healthy"
+        }
+
+    except Exception:
+        return {
+            "status": "unhealthy"
+        }
+
+
+async def check_redis():
+
+    try:
+        await redis_client.ping()
+
+        return {
+            "status": "healthy"
+        }
+
+    except Exception:
+        return {
+            "status": "unhealthy"
+        }
+
+
+async def get_dependency_health():
+
+    database_result, redis_result = await asyncio.gather(
+        check_database(),
+        check_redis()
+    )
+
+    overall_status = (
+        "healthy"
+        if database_result["status"] == "healthy"
+        and redis_result["status"] == "healthy"
+        else "degraded"
+    )
+
+    return {
+        "status": overall_status,
+        "dependencies": {
+            "database": database_result,
+            "redis": redis_result
+        }
+    }
+
+
+Important: This example uses your existing synchronous SQLAlchemy engine inside an async function. It is acceptable for a small learning demonstration, but a production implementation should avoid blocking the event loop, for example by using an async database driver or moving synchronous checks to a thread pool.
+Also, a Redis failure does not necessarily mean the entire API is unhealthy. The correct readiness decision depends on which features require Redis.
+Add a route to your existing main.py
+</>Python
+from fastapi import APIRouter
+
+from services.dependency_health import (
+    get_dependency_health
+)
+
+health_router = APIRouter()
+
+
+@health_router.get("/health/dependencies")
+async def dependency_health():
+
+    return await get_dependency_health()
+
+
+app.include_router(health_router)
+
+Do not create another FastAPI() application. Add this to your existing app.
+Test:
+http://127.0.0.1:8000/health/dependencies
+Expected healthy response:
+</>JSON
+{
+  "status": "healthy",
+  "dependencies": {
+    "database": {
+      "status": "healthy"
+    },
+    "redis": {
+      "status": "healthy"
+    }
+  }
+}
+
+
+If Redis is unavailable, the response should indicate a degraded state.
+In production, distinguish carefully between:
+•	/health/live: Is the process alive?
+•	/health/ready: Can this instance accept its intended workload?
+•	/health/dependencies: What is the condition of its dependencies?
+Do not make liveness depend on every external dependency. Otherwise, an external provider outage can trigger unnecessary application restarts.
+Part 8 – Production architecture: Highly available AI platform
+Let's combine everything.
+Highly Available Enterprise AI Platform
+Global DNS / Traffic Manager
+Regional health checks and traffic routing
+Primary Region
+Region A
+Load Balancer
+FastAPI replicas
+Worker replicas
+Primary data services
+Recovery Region
+Region B
+Load Balancer
+Standby API replicas
+Standby workers
+Replicated data
+Shared platform capabilities
+Approved LLM providers
+Model routing
+Redis / caching
+Vector database
+Object storage
+Monitoring & alerts
+Conceptual warm-standby design. Production requires explicit failover, data ownership, replication and recovery procedures for every dependency.
+Recommended architecture decisions
+Area	Design decision
+API	Multiple FastAPI replicas
+Compute	Kubernetes across availability zones
+Database	Managed PostgreSQL HA
+Redis	Managed Redis with appropriate failover
+Queue	Durable broker and multiple workers
+Documents	Versioned object storage
+Vector DB	Replicated or recoverable deployment
+LLM	Approved primary and secondary providers
+Monitoring	Prometheus, Grafana, OpenTelemetry
+DR	Secondary region with tested recovery procedures
+Part 9 – Interview preparation
+9.1 Fifteen important interview questions
+Interview revision
+15/15 revealed
+1. What is high availability?
+The ability of a system to remain accessible with minimal downtime, generally through redundancy, failover and monitoring.
+Hide answer
+2. What is fault tolerance?
+The ability to continue providing an acceptable level of service despite component failures.
+Hide answer
+3. What is a single point of failure?
+A component whose failure can cause a critical part or all of the system to become unavailable.
+Hide answer
+4. What is the difference between HA and fault tolerance?
+HA focuses on minimizing downtime. Fault tolerance focuses on continuing operation despite failures.
+Hide answer
+5. What is active-active architecture?
+Multiple regions or instances simultaneously serve live traffic.
+Hide answer
+6. What is active-passive architecture?
+One region serves traffic while another is maintained as a standby for failover.
+Hide answer
+7. What is RTO?
+Recovery Time Objective: the target maximum time to restore service after a disruption.
+Hide answer
+8. What is RPO?
+Recovery Point Objective: the target maximum amount of data loss measured as time.
+Hide answer
+9. What is database failover?
+Promoting a suitable standby database when the current primary fails and redirecting application connections.
+Hide answer
+10. What is point-in-time recovery?
+Restoring a database to a specific earlier time using backups and transaction logs, when supported.
+Hide answer
+11. How do you design multi-region architecture?
+Use regional compute and data services, health-aware routing, appropriate replication and tenant-aware data residency policies.
+Hide answer
+12. What is graceful degradation?
+Preserving essential features when nonessential or optional dependencies fail.
+Hide answer
+13. How do you handle LLM provider outages?
+Use timeouts, circuit breakers, bounded retries and policy-approved fallback providers, or return controlled errors.
+Hide answer
+14. Why are backups not enough for disaster recovery?
+Backups must be restorable, recovery procedures must be tested, and networking, compute, secrets and application cutover must also be restored.
+Hide answer
+15. How do you prevent a regional outage from destroying all data?
+Use appropriate cross-region backups or replication, separate failure domains, immutable backups where possible and tested regional recovery procedures.
+Hide answer
+Hide all answers
+9.2 Production incident scenario
+The interviewer says:
+Your enterprise AI platform is deployed in Region A. The region suddenly becomes unavailable. Region B contains replicated infrastructure and database backups. Your company has an RTO of 30 minutes and an RPO of 5 minutes.
+Explain your recovery process.
+A strong answer should include:
+1.	Detect and declare the regional incident.
+2.	Confirm the failure scope and avoid unnecessary failover for a transient issue.
+3.	Verify Region B infrastructure health.
+4.	Check database replication lag and recoverability.
+5.	Promote the standby database according to the approved procedure.
+6.	Restore or verify access to documents, queues, secrets and vector services.
+7.	Route traffic to Region B.
+8.	Verify authentication, AI requests, RAG and background jobs.
+9.	Monitor latency, error rates and data consistency.
+10.	Communicate service restoration and perform a post-incident review.
+Important: Do not assume a database backup alone can meet a five-minute RPO. You need an appropriate replication or continuous recovery strategy and evidence from recovery tests.
+Part 10 – Day 38 practical assignment
+Today's deliverable
+Create the following document:
+D:\Gaurev\Projects\AIPlatformGateway\docs\DAY38_HIGH_AVAILABILITY_DR.md
+Use this template:
+9.1 Fifteen important interview questions
+Interview revision
+15/15 revealed
+1. What is high availability?
+The ability of a system to remain accessible with minimal downtime, generally through redundancy, failover and monitoring.
+Hide answer
+2. What is fault tolerance?
+The ability to continue providing an acceptable level of service despite component failures.
+Hide answer
+3. What is a single point of failure?
+A component whose failure can cause a critical part or all of the system to become unavailable.
+Hide answer
+4. What is the difference between HA and fault tolerance?
+HA focuses on minimizing downtime. Fault tolerance focuses on continuing operation despite failures.
+Hide answer
+5. What is active-active architecture?
+Multiple regions or instances simultaneously serve live traffic.
+Hide answer
+6. What is active-passive architecture?
+One region serves traffic while another is maintained as a standby for failover.
+Hide answer
+7. What is RTO?
+Recovery Time Objective: the target maximum time to restore service after a disruption.
+Hide answer
+8. What is RPO?
+Recovery Point Objective: the target maximum amount of data loss measured as time.
+Hide answer
+9. What is database failover?
+Promoting a suitable standby database when the current primary fails and redirecting application connections.
+Hide answer
+10. What is point-in-time recovery?
+Restoring a database to a specific earlier time using backups and transaction logs, when supported.
+Hide answer
+11. How do you design multi-region architecture?
+Use regional compute and data services, health-aware routing, appropriate replication and tenant-aware data residency policies.
+Hide answer
+12. What is graceful degradation?
+Preserving essential features when nonessential or optional dependencies fail.
+Hide answer
+13. How do you handle LLM provider outages?
+Use timeouts, circuit breakers, bounded retries and policy-approved fallback providers, or return controlled errors.
+Hide answer
+14. Why are backups not enough for disaster recovery?
+Backups must be restorable, recovery procedures must be tested, and networking, compute, secrets and application cutover must also be restored.
+Hide answer
+15. How do you prevent a regional outage from destroying all data?
+Use appropriate cross-region backups or replication, separate failure domains, immutable backups where possible and tested regional recovery procedures.
+Hide answer
+Hide all answers
+9.2 Production incident scenario
+The interviewer says:
+Your enterprise AI platform is deployed in Region A. The region suddenly becomes unavailable. Region B contains replicated infrastructure and database backups. Your company has an RTO of 30 minutes and an RPO of 5 minutes.
+Explain your recovery process.
+A strong answer should include:
+1.	Detect and declare the regional incident.
+2.	Confirm the failure scope and avoid unnecessary failover for a transient issue.
+3.	Verify Region B infrastructure health.
+4.	Check database replication lag and recoverability.
+5.	Promote the standby database according to the approved procedure.
+6.	Restore or verify access to documents, queues, secrets and vector services.
+7.	Route traffic to Region B.
+8.	Verify authentication, AI requests, RAG and background jobs.
+9.	Monitor latency, error rates and data consistency.
+10.	Communicate service restoration and perform a post-incident review.
+Important: Do not assume a database backup alone can meet a five-minute RPO. You need an appropriate replication or continuous recovery strategy and evidence from recovery tests.
+Part 10 – Day 38 practical assignment
+Today's deliverable
+Create the following document:
+D:\Gaurev\Projects\AIPlatformGateway\docs\DAY38_HIGH_AVAILABILITY_DR.md
+Use this template:
+</>Markdown
+
+# Day 38 - High Availability and Disaster Recovery
+
+## 1. Availability Requirements
+- Target availability
+- Monthly downtime budget
+- Critical business functions
+
+## 2. Failure Analysis
+- API failure
+- Database failure
+- Redis failure
+- Queue failure
+- Vector database failure
+- LLM provider outage
+- Regional outage
+
+## 3. High Availability Architecture
+- Load balancer
+- Multiple API replicas
+- Multiple workers
+- Database HA
+- Cache redundancy
+
+## 4. Active-Active vs Active-Passive
+Explain both architectures and choose one.
+
+## 5. Multi-Region Architecture
+- Primary region
+- Recovery region
+- Traffic routing
+- Database replication
+- Tenant data residency
+
+## 6. Disaster Recovery
+- RTO
+- RPO
+- Backup policy
+- Restore procedure
+- Failover procedure
+
+## 7. AI Provider Resilience
+- Primary provider
+- Secondary provider
+- Circuit breaker
+- Retry
+- Graceful degradation
+
+## 8. Monitoring
+- Availability
+- Latency
+- Error rate
+- Queue backlog
+- Database health
+- Provider health
+
+## 9. Recovery Testing
+- Database restore
+- Worker recovery
+- Regional failover
+- Application smoke tests
+
+## 10. Architecture Trade-offs
+Document at least 5 decisions.
+
+
+Assignment checklist
+Day 38 progress
+0%
+Calculate downtime for 99.9% and 99.99% availability
+Identify 5 single points of failure
+Design redundant FastAPI instances
+Explain PostgreSQL primary and standby failover
+Compare active-active and active-passive
+Design primary and recovery regions
+Define RTO and RPO targets
+Create a backup and recovery policy
+Design LLM provider fallback
+Define a regional outage recovery procedure
+0 of 10 completed.
+Day 38 – Final revision
+Concept	Remember
+High availability	Minimize downtime
+Fault tolerance	Continue through failures
+SPOF	Single point of failure
+Redundancy	Backup components
+Active-active	Multiple active regions
+Active-passive	Primary and standby
+RTO	Time to recover
+RPO	Acceptable data loss
+Failover	Switch to standby
+Graceful degradation	Preserve essential functionality
+DR	Restore service after major failure
+Your five self-assessment questions
+1.	Why is a multi-region architecture not automatically highly available?
+2.	What happens to data during asynchronous database failover?
+3.	How would you maintain document search when the LLM provider is unavailable?
+4.	Why should vector database backups and original document backups be treated differently?
+5.	How would you prove that your application can actually meet its RTO and RPO?
+Coming up – Day 39: Advanced System Design for AI Workloads.
+We will focus on AI-specific system design: scalable RAG architecture, vector database partitioning, semantic caching, embedding pipelines, model routing, GPU inference, token throughput, streaming responses and optimizing latency and cost.
+The most important lesson today: a production AI platform must be designed not only for normal operation, but also for the moment when something inevitably fails.

@@ -1,0 +1,366 @@
+Docker Image Registry & Automated Build Pipeline
+Week 4
+Infrastructure & DevOps
+3 hours
+Yesterday, you built a GitHub Actions workflow that automatically tests your AI Platform Gateway.
+Today, we will take the next step: automatically build a Docker image and publish it to Docker Hub using GitHub Actions.
+By the end of Day 24, your workflow will:
+1.	Run automated Python tests.
+2.	Build a Docker image.
+3.	Authenticate with Docker Hub using GitHub Secrets.
+4.	Push the image to your Docker Hub repository.
+5.	Make the image available for deployment on another server.
+2. Understand Docker image registries
+You have already learned that a Dockerfile defines how to build an image.
+But how do you share that image with another machine?
+This is where a Docker Registry comes in.
+A Docker registry stores and distributes Docker images.
+ 
+Important terminology
+Term	Meaning
+Dockerfile	Instructions to build an image
+Docker image	Packaged application and dependencies
+Container	Running instance of an image
+Registry	Storage for Docker images
+Repository	Collection of image versions
+Tag	Identifies a particular image version
+Push	Upload an image to a registry
+Pull	Download an image from a registry
+Example
+Docker Hub
+    |
+    └── gauravtyagi/
+         |
+         └── ai-platform-gateway
+                |
+                ├── latest
+                ├── v1.0
+                └── v1.1
+
+image can be downloaded and run on a different machine without manually installing all your Python dependencies.
+3. Create your Docker Hub repository
+Learn How to Optimize Usage with New Docker Hub Dashboards | Docker
+Docker Hub
+Public and private container image repositories
+Open Docker Hub
+Follow these steps:
+1.	Open Docker Hub.
+2.	Sign in or create an account.
+3.	Click Create Repository.
+4.	Enter repository name:
+ai-platform-gateway
+5.	Select Public or Private.
+6.	Click Create.
+Your image repository will look like:
+YOUR_DOCKERHUB_USERNAME/ai-platform-gateway
+For example, if your Docker Hub username were gauravtyagi, the image name would be:
+gauravtyagi/ai-platform-gateway
+Use your actual Docker Hub username in the following steps.
+4. Build your Docker image locally
+Open your existing project:
+D:\Gaurev\Projects\AIPlatformGateway
+Make sure the root contains:
+AIPlatformGateway/
+│
+├── api/
+├── config/
+├── models/
+├── schemas/
+├── services/
+├── prompts/
+├── tests/
+│
+├── main.py
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml
+└── .dockerignore
+If you completed Day 22, reuse your existing Dockerfile. Otherwise, create one.
+Dockerfile
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+COPY requirements.txt .
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+.dockerignore
+
+.venv/
+__pycache__/
+*.pyc
+.env
+.git/
+.github/
+.pytest_cache/
+chroma_db/
+logs/
+Why exclude .env?
+Because it may contain:
+•	OpenAI API key
+•	JWT secret
+•	Database password
+These should never be baked into a Docker image.
+5. Build the image
+Open the VS Code PowerShell terminal in your project root.
+First check Docker:
+docker version
+If Docker is not running, open Docker Desktop and wait until the Docker Engine is ready.
+Build the image:
+docker build -t YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0 .
+Replace YOUR_DOCKERHUB_USERNAME with your actual username.
+Verify the image:
+docker images
+You should see an entry similar to:
+REPOSITORY                         TAG
+gauravtyagi/ai-platform-gateway    v1.0
+The actual username and image ID will depend on your environment.
+Understand the build command
+docker build -t username/ai-platform-gateway:v1.0 .
+•	docker build: builds an image.
+•	-t: assigns a name and tag.
+•	username/ai-platform-gateway: image repository.
+•	v1.0: image version.
+•	.: current directory is the build context.
+6. Run and test the container
+Start the container:
+docker run -d --name ai-platform-test -p 8000:8000 YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0
+Check its status:
+docker ps
+Check logs:
+docker logs ai-platform-test
+Open these URLs:
+•	Health endpoint
+•	Swagger API documentation
+Important
+Your API may need PostgreSQL and environment variables to start successfully. This standalone container command does not automatically start PostgreSQL or inject your secrets. For a complete local test, use the Docker Compose setup from Day 22 and its environment configuration.
+When finished, stop and remove the test container:
+docker stop ai-platform-test
+docker rm ai-platform-test
+7. Authenticate with Docker Hub
+Before uploading an image, Docker needs to authenticate with Docker Hub.
+Create a Docker Hub access token:
+1.	Open Docker Hub.
+2.	Go to Account Settings.
+3.	Open Personal Access Tokens.
+4.	Generate a new token.
+5.	Give it appropriate read/write permissions.
+6.	Copy and securely store the token.
+ 
+Do not paste the token into your Python code, Dockerfile, or GitHub repository.
+For local testing, you can authenticate interactively:
+docker login
+Enter your Docker Hub username and access token when prompted.
+8. Push your image to Docker Hub
+After successful authentication:
+docker push YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0
+Verify the image on Docker Hub.
+You should now see:
+ai-platform-gateway
+    |
+    └── v1.0
+You can also download the image on another machine:
+docker pull YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:v1.0
+This is how container images are distributed between development, testing and deployment environments.
+9. Automate everything with GitHub Actions
+Now comes the most important part of Day 24.
+Instead of manually building and pushing Docker images, we will automate the process.
+ 
+
+Step 1: Add GitHub repository secrets
+Open your GitHub repository.
+Navigate to:
+Settings → Secrets and variables → Actions → New repository secret
+Create these two secrets:
+Secret name	Value
+DOCKERHUB_USERNAME	Your Docker Hub username
+DOCKERHUB_TOKEN	Your Docker Hub access token
+Do not use your Docker Hub password as the token.
+Step 2: Update your GitHub Actions workflow
+Open:
+.github/workflows/ci.yml
+Replace the previous workflow with this complete version:
+</>YAML
+
+name: AI Platform Gateway CI CD
+
+on:
+  push:
+    branches:
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+jobs:
+
+  test:
+    name: Run Python Tests
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run automated tests
+        run: |
+          python -m pytest tests -v
+
+  build-and-push:
+    name: Build and Push Docker Image
+
+    needs: test
+
+    if: github.event_name == 'push'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/ai-platform-gateway:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/ai-platform-gateway:${{ github.sha }}
+
+
+Step 3: Understand the new workflow
+The new workflow has two jobs.
+Job 1: test
+Runs your automated Python tests.
+Job 2: build-and-push
+</>YAML
+needs: test
+This is important.
+It means the Docker image will only be built and published after the test job succeeds.
+</>YAML
+if: github.event_name == 'push'
+This prevents Docker publishing from running for pull requests.
+</>YAML
+tags:
+  latest
+  github.sha
+
+This creates two image tags:
+•	latest: convenient reference to the most recently published image.
+•	Git commit SHA: immutable reference to the specific source revision used to build it.
+Using the SHA tag makes rollback and debugging much easier than relying on latest alone.
+10. Push the updated workflow
+From your project directory:
+git add .
+git commit -m "Add automated Docker image build and push"
+git push origin main
+Open GitHub:
+1.	Select your repository.
+2.	Open the Actions tab.
+3.	Select the latest workflow run.
+4.	Inspect the test job.
+5.	Inspect the build-and-push job.
+Expected result
+Both jobs should pass.
+Your Docker Hub repository should now contain:
+ai-platform-gateway
+    |
+    ├── latest
+    |
+    └── <commit-sha>
+11. Understand the production architecture
+Your AI Platform Gateway is now moving toward a production-style deployment pipeline.
+VS Code
+Python + FastAPI + RAG
+GitHub Repository
+Source code and workflow
+GitHub Actions
+Tests → Docker build → Publish
+Docker Hub
+Versioned container images
+Deployment Platform
+Render / Cloud / Kubernetes
+One important production consideration: the Docker image contains application code and dependencies, not your PostgreSQL database or ChromaDB data. Keep persistent data in managed storage or persistent volumes, and inject secrets at runtime.
+12. Interview questions
+Q1. What is Docker Hub?
+A container registry used to store, manage and distribute Docker images.
+Q2. What is the difference between Docker push and Docker pull?
+•	Push uploads an image to a registry.
+•	Pull downloads an image from a registry.
+Q3. What is an image tag?
+A label identifying an image version, such as v1.0, latest or a Git commit SHA.
+Q4. Why should we use GitHub Secrets?
+To securely store sensitive credentials used by automated workflows without hardcoding them into source code.
+Q5. What does needs: test do?
+It ensures the dependent job runs only after the specified job succeeds.
+Q6. Why use Docker Buildx?
+It provides advanced Docker build capabilities, including caching and multi-platform builds.
+Q7. Why use commit SHA tags instead of only latest?
+They allow us to identify and retrieve the exact image built from a particular source revision.
+Q8. What happens if tests fail?
+The dependent Docker build-and-push job is skipped, preventing publication of an image from an unsuccessful test run.
+13. Day 24 practical assignment
+Day 24 completion
+0/9
+Create a Docker Hub repository named ai-platform-gateway
+Build your Docker image locally
+Run and inspect the container
+Authenticate with Docker Hub and push v1.0
+Create DOCKERHUB_USERNAME GitHub Secret
+Create DOCKERHUB_TOKEN GitHub Secret
+Update the GitHub Actions workflow
+Push code and verify automated image publishing
+Verify latest and commit SHA tags on Docker Hub
+14. Day 24 assessment
+Answer these questions in your own words:
+1.	What is a Docker registry?
+2.	What is the difference between an image and a container?
+3.	Why do we use Docker Hub?
+4.	How does GitHub Actions authenticate with Docker Hub?
+5.	What is the purpose of needs: test?
+6.	Why are commit SHA tags useful?
+7.	How would you roll back to an older Docker image?
+8.	How would you extend this workflow to deploy automatically?
+Day 25 preview – Kubernetes Fundamentals for AI Platforms
+Next, we will explore:
+•	Why Kubernetes is needed.
+•	Pods, deployments and services.
+•	Scaling AI API workloads.
+•	Load balancing and service discovery.
+•	Deploying your FastAPI application using Kubernetes.
+•	How Kubernetes fits into an enterprise AI platform.
+The focus will be understanding how AI applications run reliably when traffic and workloads increase.

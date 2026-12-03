@@ -1,0 +1,567 @@
+Production Readiness, SRE & Reliability Engineering
+45-Day AI Interview Preparation
+Week 5 · Day 35
+Today's objective: Learn how to operate an AI platform reliably in production. You will understand SLI, SLO, SLA, error budgets, incident management, capacity planning, disaster recovery and production readiness reviews.
+You have already covered Docker, Kubernetes, CI/CD, Redis, Celery, API resilience, security, observability and cloud deployment. Today, we bring these capabilities together from a Site Reliability Engineering (SRE) perspective.
+2. What is Site Reliability Engineering (SRE)?
+SRE is an engineering discipline focused on keeping production systems reliable, scalable, efficient and maintainable.
+Imagine your AI Platform Gateway is serving 10,000 users.
+A production incident occurs:
+•	FastAPI requests are taking 15 seconds.
+•	Redis is experiencing connection failures.
+•	Celery jobs are accumulating.
+•	OpenAI requests are returning 429 errors.
+•	Users are unable to retrieve documents.
+A developer might fix the immediate code problem.
+An SRE engineer investigates the broader system:
+1.	What service is failing?
+2.	How many users are affected?
+3.	Is the problem caused by application code or infrastructure?
+4.	What is the quickest safe mitigation?
+5.	How can the same failure be prevented?
+The objective of SRE is not simply to fix incidents. It is to reduce the likelihood, impact and recurrence of incidents.
+SRE vs DevOps
+DevOps	SRE
+Collaboration between development and operations	Reliability-focused engineering
+Automates delivery	Automates reliability operations
+Focuses on CI/CD and infrastructure	Focuses on availability and performance
+Improves deployment speed	Balances speed and stability
+Enables continuous delivery	Uses SLOs and error budgets
+They are complementary practices, not competing job functions.
+3. SLI, SLO and SLA – extremely important
+These three terms are frequently asked in AI Platform Engineer, DevOps, SRE and Cloud Engineer interviews.
+Understand the relationship
+SLI – Service Level Indicator
+What are we measuring?
+Example: Percentage of successful API requests.
+SLO – Service Level Objective
+What target do we want?
+Example: 99.9% successful API requests in 30 days.
+SLA – Service Level Agreement
+What commitment do we make to customers?
+Example: A contractual availability commitment with defined remedies.
+3.1 SLI – Service Level Indicator
+An SLI is a measurable indicator of service performance.
+Examples for your AI platform:
+SLI	Measurement
+API availability	Successful requests / eligible requests
+API latency	P95 response time
+LLM success rate	Successful LLM requests / eligible LLM requests
+Job completion rate	Successfully completed jobs / eligible jobs
+RAG retrieval latency	Time required for vector retrieval
+Queue delay	Time between job submission and processing start
+3.2 SLO – Service Level Objective
+An SLO defines the target for an SLI over a specified period.
+Example targets for a hypothetical enterprise AI platform:
+Service	SLO
+API availability	99.9% monthly
+API P95 latency	Under 1 second
+Document job completion	99% within 5 minutes
+RAG retrieval P95	Under 500 ms
+Authenticated request success	99.9% monthly
+These are illustrative targets. They must be calibrated against real workloads, business needs and external provider dependencies.
+3.3 SLA – Service Level Agreement
+An SLA is a formal commitment made to customers.
+For example:
+•	Service availability commitment: 99.9%.
+•	Measurement period: monthly.
+•	Exclusions and maintenance conditions: explicitly defined.
+•	Service credits or remedies: defined in the contract.
+An SLO is an internal engineering target. An SLA is a customer-facing commitment.
+4. Calculate availability and error budgets
+Let's calculate what a 99.9% availability target means.
+Formula:
+\[ Availability = \frac{Successful\ eligible\ time} {Total\ eligible\ time}\times100 \]
+For a 30-day month:
+\[ 30 \times 24 \times 60 = 43,200\text{ minutes} \]
+At 99.9% availability:
+\[ 43,200 \times 0.001 = 43.2\text{ minutes} \]
+Monthly downtime allowance
+43.2 minutes
+ 
+For a 30-day month with a 99.9% availability target, assuming continuous measurement.
+Availability	Approx. monthly downtime
+99%	7 hours 12 minutes
+99.5%	3 hours 36 minutes
+99.9%	43.2 minutes
+99.95%	21.6 minutes
+99.99%	4.32 minutes
+Interactive availability calculator
+Try different availability targets and see the monthly downtime allowance.
+Monthly availability target
+99.90%
+99%
+99.99%
+Maximum downtime in a 30-day month
+43.20 minutes
+Approximately 0.72 hours.
+4.1 Error budget
+An error budget is the amount of unreliability allowed by the SLO.
+For 99.9% availability, the monthly error budget is 0.1%.
+If your service consumes that budget too quickly, you should consider:
+•	Pausing risky releases.
+•	Improving test coverage.
+•	Investigating recurring failures.
+•	Strengthening deployment and rollback procedures.
+•	Reducing operational risk.
+Interview question: What happens when an error budget is exhausted?
+The team should prioritize reliability improvements and limit risky releases according to its error-budget policy. It is not necessarily an automatic shutdown of deployments.
+5. Define SLOs for your AI Platform Gateway
+Your platform has several distinct services. Each should have its own meaningful reliability measurements.
+Example SLO design
+Component	SLI	Example SLO
+FastAPI	Successful eligible requests	99.9%
+Authentication	Successful valid login operations	99.9%
+PostgreSQL	Database availability	99.95%
+Redis	Availability for critical operations	99.9%
+Celery	Jobs completed within 5 minutes	99%
+RAG	Retrieval latency P95	Under 500 ms
+LLM integration	Successful provider requests	99%
+One important distinction: external LLM availability may be outside your direct control. Define an end-to-end customer-facing SLO separately from the provider's own success rate.
+Also, HTTP 200 does not necessarily mean an AI response is useful or correct. RAG quality and answer faithfulness need separate evaluation targets.
+Create a service-level objective document
+Create:
+deployment/monitoring/slo.md
+</>Markdown
+# AI Platform Gateway - SLO Document
+
+## 1. API Availability
+
+Target: 99.9% monthly
+
+SLI:
+Successful eligible API requests /
+Total eligible API requests
+
+## 2. API Latency
+
+Target: P95 under 1 second
+
+SLI:
+95th percentile API response time
+
+## 3. LLM Reliability
+
+Target: 99% successful eligible requests
+
+SLI:
+Successful LLM requests /
+Total eligible LLM requests
+
+## 4. Document Processing
+
+Target: 99% jobs completed within 5 minutes
+
+SLI:
+Jobs completed within 5 minutes /
+Eligible jobs submitted
+
+## 5. RAG Retrieval
+
+Target: P95 retrieval latency under 500 ms
+
+SLI:
+95th percentile vector retrieval duration
+
+## 6. Review
+
+Review SLO performance monthly.
+Investigate error-budget consumption.
+Adjust targets using actual production data.
+These are initial engineering targets, not verified performance claims about your application.
+6. Production incident management
+A production incident is an event that negatively affects system availability, performance, security or business operations.
+Example incident
+Your AI Platform Gateway is receiving reports that RAG requests are failing.
+Monitoring shows:
+•	API availability has decreased.
+•	OpenAI 429 errors have increased.
+•	Celery queue depth is rising.
+•	API CPU utilization is normal.
+•	Redis is healthy.
+How should you respond?
+Incident response lifecycle
+ 
+https://apptension.com/guides/enterprise-grade-vendor-due-diligence-checklist-for-software-and-ai?utm_source=chatgpt.com
+
+Step 1 – Detection
+Alerting system detects abnormal provider errors and request failures.
+Step 2 – Triage
+Determine affected components, users and severity.
+Step 3 – Mitigation
+Possible actions:
+•	Reduce concurrency.
+•	Apply bounded retries and exponential backoff.
+•	Enable an available fallback provider.
+•	Temporarily restrict expensive workloads.
+•	Return a controlled degraded response.
+Step 4 – Recovery
+Verify that provider requests, queue processing and API responses are returning to normal.
+Step 5 – Postmortem
+Document the cause, impact, resolution and prevention actions.
+Incident severity
+Severity	Example
+SEV-1	Entire AI platform unavailable
+SEV-2	RAG unavailable for most customers
+SEV-3	One non-critical feature degraded
+SEV-4	Minor issue with workaround
+Severity definitions vary by organization. The important thing is to establish clear escalation and communication rules.
+7. Incident postmortem
+A postmortem is a structured analysis of an incident.
+It should be blameless: focus on system conditions and process improvements, not individual blame.
+Create:
+deployment/monitoring/postmortem_template.md
+</>Markdown
+# Production Incident Postmortem
+
+## 1. Incident Summary
+
+Incident title:
+Date:
+Duration:
+Severity:
+
+## 2. Customer Impact
+
+Affected users:
+Affected services:
+Business impact:
+
+## 3. Detection
+
+How was the incident detected?
+
+## 4. Root Cause
+
+What caused the incident?
+
+## 5. Timeline
+
+- Incident started:
+- Alert triggered:
+- Investigation started:
+- Mitigation applied:
+- Service restored:
+
+## 6. Resolution
+
+What actions restored the service?
+
+## 7. Prevention
+
+What engineering changes are required?
+
+## 8. Action Items
+
+- [ ] Improve monitoring
+- [ ] Add automated tests
+- [ ] Improve failure handling
+- [ ] Update deployment procedures
+
+## 9. Lessons Learned
+
+What should the engineering team improve?
+Interview question
+What is a blameless postmortem?
+A review that investigates why the system allowed an incident to happen, without assigning personal blame. The objective is to improve architecture, monitoring, processes and safeguards.
+8. Capacity planning for AI platforms
+Capacity planning means estimating the resources required to support expected workloads.
+Suppose your platform has:
+•	10,000 registered users.
+•	500 concurrent users.
+•	100 document uploads per hour.
+•	200 AI requests per minute.
+You need to estimate:
+•	API instance capacity.
+•	Database connections.
+•	Redis throughput.
+•	Celery worker concurrency.
+•	LLM rate limits.
+•	Vector database capacity.
+•	Object storage usage.
+8.1 API capacity
+Suppose one API instance has a measured sustainable capacity of 100 requests per second under your target latency and error-rate limits.
+Three instances theoretically provide:
+\[ 3 \times 100 = 300\text{ requests/second} \]
+This is a simplified estimate. Actual capacity depends on request complexity, CPU, network, database and LLM calls.
+8.2 Worker capacity
+Suppose:
+•	Each worker completes 10 documents per minute.
+•	You deploy 4 workers.
+Then theoretical throughput is:
+\[ 4 \times 10 = 40\text{ documents/minute} \]
+If 100 documents arrive at once:
+\[ 100 / 40 = 2.5\text{ minutes} \]
+This is idealized processing capacity, not a guarantee of job completion time. Queue overhead, file sizes, embedding latency, retries and provider quotas can increase the actual time.
+8.3 Database connection planning
+Suppose:
+•	3 API replicas.
+•	Each replica allows 20 database connections.
+•	4 workers.
+•	Each worker allows 5 connections.
+Total possible connections:
+\[ (3 \times 20)+(4 \times 5)=80 \]
+Your PostgreSQL connection budget must account for this and other services, including administrative connections and monitoring.
+This is why connection pooling and database capacity planning matter.
+8.4 Capacity planning checklist
+Resource	What to monitor
+CPU	Utilization and throttling
+Memory	Usage and OOM kills
+PostgreSQL	Connections, locks, query latency
+Redis	Memory, latency, connection count
+Celery	Queue depth and task duration
+Vector DB	Query latency and index growth
+LLM	Rate limits, latency, tokens and failures
+Storage	Capacity, object count and growth
+9. Disaster recovery and business continuity
+Production systems must be prepared for major failures, not just ordinary application errors.
+9.1 Common disaster scenarios
+Disaster	Recovery strategy
+Database failure	Restore backup or fail over to replica
+Accidental document deletion	Object versioning or backup recovery
+Redis failure	Restore or reconstruct state based on durability requirements
+Cloud region outage	Disaster recovery in another region
+Corrupted vector index	Restore snapshot or rebuild from source documents
+Faulty deployment	Roll back application release
+9.2 Recovery planning
+For your AI Platform Gateway, distinguish between source data and derived data.
+Primary business data
+•	Users.
+•	Documents and their metadata.
+•	Request history.
+•	Job records.
+•	Tenant information.
+Derived or reconstructable data
+•	Embeddings.
+•	Vector indexes.
+•	Some cache entries.
+•	Temporary processing results.
+You should protect source data more carefully. Derived vector indexes can sometimes be rebuilt, but rebuilding them can incur substantial processing time and LLM embedding costs.
+9.3 Disaster recovery test
+Create a recovery test plan:
+1.	Simulate an application container failure.
+2.	Confirm that healthy API replicas continue serving requests.
+3.	Restart a Celery worker and verify queued tasks recover.
+4.	Restore a test database backup.
+5.	Retrieve a previously uploaded document from object storage.
+6.	Rebuild a test vector index.
+7.	Measure actual recovery time.
+8.	Compare results against RTO and RPO targets.
+A backup that has never been tested is not a proven recovery strategy.
+10. Production readiness review (PRR)
+Before releasing your AI platform, perform a production readiness review.
+A PRR evaluates whether the application, infrastructure and operational processes are ready for real users.
+Production readiness checklist
+Application readiness
+•	API validation and error handling.
+•	Authentication and RBAC.
+•	Multi-tenant data isolation.
+•	Database migrations.
+•	Idempotent background jobs.
+•	LLM timeout, retry and circuit breaker.
+
+Infrastructure readiness
+•	Docker images built and versioned.
+•	API and worker deployed independently.
+•	Managed PostgreSQL configured.
+•	Redis configured and secured.
+•	Object storage configured.
+•	Vector database shared and backed up.
+
+Observability readiness
+•	Structured logs.
+•	Prometheus metrics.
+•	Distributed tracing.
+•	Alerting configured.
+•	SLO dashboard available.
+
+Operational readiness
+•	Backup and restore tested.
+•	Rollback procedure documented.
+•	Incident response plan.
+•	Secrets rotation procedure.
+•	Capacity planning completed.
+•	Security review completed.
+This is the kind of checklist a senior engineer or platform architect should understand before approving a production launch.
+11. Practical implementation – SLO monitoring
+You already created custom Prometheus metrics on Day 33.
+Now we will calculate an API success ratio.
+Create:
+services/slo_metrics.py
+</>Python
+from prometheus_client import Counter, Gauge
+
+
+API_REQUESTS = Counter(
+    "ai_platform_api_requests_total",
+    "Total API requests",
+    ["status"]
+)
+
+
+API_SUCCESS_RATIO = Gauge(
+    "ai_platform_api_success_ratio",
+    "Ratio of successful API requests"
+)
+
+
+def record_api_request(success: bool):
+
+    if success:
+
+        API_REQUESTS.labels(
+            status="success"
+        ).inc()
+
+    else:
+
+        API_REQUESTS.labels(
+            status="failure"
+        ).inc()
+
+
+def update_success_ratio():
+
+    success = API_REQUESTS.labels(
+        status="success"
+    )._value.get()
+
+    failure = API_REQUESTS.labels(
+        status="failure"
+    )._value.get()
+
+    total = success + failure
+
+    if total == 0:
+        ratio = 1.0
+    else:
+        ratio = success / total
+
+    API_SUCCESS_RATIO.set(ratio)
+
+    return ratio
+
+
+Example:
+</>Python
+from services.slo_metrics import (
+    record_api_request,
+    update_success_ratio
+)
+
+record_api_request(success=True)
+
+ratio = update_success_ratio()
+
+print(f"API success ratio: {ratio:.4f}")
+
+
+Expected output for one successful request and no failures:
+API success ratio: 1.0000
+Important production improvement: This is a learning demonstration, not a complete production SLI implementation. It uses an internal Prometheus counter value and an in-process gauge. For production, calculate request success ratios from Prometheus time-series data over a defined rolling window. Also define which HTTP status codes count as eligible successes and exclude health checks where appropriate.
+A useful PromQL expression for a rolling 30-day success ratio is:
+sum(increase(http_requests_total{status=~"2.."}[30d]))
+/
+sum(increase(http_requests_total[30d]))
+Adapt the metric name and labels to the actual metrics exposed by your instrumentator.
+12. Day 35 interview preparation
+15 important questions
+Q1. What is SRE?
+Site Reliability Engineering applies software engineering principles to infrastructure and operations to improve service reliability and scalability.
+Q2. What is an SLI?
+A measurable indicator of service health, such as availability or latency.
+Q3. What is an SLO?
+A target for an SLI over a defined period.
+Q4. What is an SLA?
+A formal service commitment made to customers, potentially including contractual remedies.
+Q5. What is an error budget?
+The allowable unreliability under an SLO.
+Q6. What happens when the error budget is exhausted?
+The team should prioritize reliability improvements and restrict risky releases according to its release policy.
+Q7. What is an incident?
+An event that degrades or interrupts service availability, performance, security or functionality.
+Q8. What is a postmortem?
+A structured review of an incident, its impact, root cause and prevention actions.
+Q9. What is capacity planning?
+Estimating the compute, storage, database, networking and provider capacity needed for expected workloads.
+Q10. What is RTO?
+The target time to restore a service after a failure.
+Q11. What is RPO?
+The maximum acceptable data-loss window.
+Q12. Why is idempotency important in distributed systems?
+Because tasks may be retried or delivered more than once. Idempotency prevents duplicate side effects.
+Q13. Why is an error rate more useful than a raw error count?
+It provides context relative to request volume. Ten failures out of 100 requests have a different impact from ten failures out of one million requests.
+Q14. How would you prevent an AI platform from exceeding its capacity?
+Use rate limits, queue controls, autoscaling, connection pooling, provider quota monitoring and load testing.
+Q15. What is a production readiness review?
+A structured assessment of application, infrastructure, security, observability, recovery and operational readiness before production release.
+13. System design scenario – production incident
+Imagine this situation:
+Your AI Platform Gateway serves 500 concurrent users.
+At 10:00 AM:
+•	API P95 latency rises from 1 second to 10 seconds.
+•	Celery queue depth increases from 100 to 5,000.
+•	OpenAI 429 errors increase.
+•	PostgreSQL connections reach 90% of capacity.
+•	Redis remains healthy.
+Test your incident response
+1. What would you investigate first?
+Trace and metric data to identify the slowest dependency
+Immediately increase all API replicas
+Restart PostgreSQL without investigation
+2. What is the most appropriate immediate mitigation for provider rate limits?
+Remove all rate limits
+Reduce provider concurrency and use bounded backoff
+Retry every failed request immediately
+3. What should you monitor before increasing Celery workers?
+Only CPU usage
+Queue depth, task duration, database capacity and provider quotas
+Only the number of API users
+4. What should happen after the incident?
+Ignore it once the API recovers
+Write a postmortem and define prevention actions
+Delete the incident logs
+Check answers
+14. Day 35 practical assignment
+Day 35 completion tracker
+0/12 completed
+Understand and document SLI, SLO and SLA.
+Calculate the 99.9% availability error budget.
+Create deployment/monitoring/slo.md.
+Define API, LLM and Celery SLOs.
+Create a production incident response plan.
+Create a postmortem template.
+Estimate API and Celery worker capacity.
+Calculate database connection requirements.
+Document RTO and RPO targets.
+Design a database and object storage recovery test.
+Complete the production readiness checklist.
+Write a root-cause analysis for the incident scenario.
+Reset checklist
+15. Week 5 completion – Days 29–35
+Week 5 completed after today's lesson
+Day	Topic	Main capability
+29	Redis and caching	Distributed caching and rate limiting
+30	Celery and job queues	Reliable background processing
+31	API resilience	Circuit breakers and retries
+32	API security	RBAC and secrets management
+33	Observability	Logs, metrics and distributed tracing
+34	Cloud deployment	Production cloud architecture
+35	SRE and reliability	SLOs, incident response and recovery
+What you have covered: You now have the conceptual foundation for building and operating an enterprise AI platform, not just writing an LLM API.
+16. Day 36 preview – AI Platform System Design
+Week 6 begins
+Day 36 – Design a Scalable Enterprise AI Platform from Scratch
+ 
+https://medium.com/%40uchit86/designing-a-secure-production-grade-genai-reference-architecture-1e72a106e4b0
+Topics:
+•	Requirements gathering and architectural trade-offs.
+•	High-level architecture and low-level design.
+•	API gateway and model orchestration.
+•	Multi-tenant architecture.
+•	RAG and vector database design.
+•	Distributed queues and worker scaling.
+•	Cost, performance and reliability trade-offs.
+•	AI Platform Engineer system design interview practice.
+Day 35 completion goal: Be able to explain how you would measure the reliability of your AI platform, manage production incidents, calculate capacity, define recovery objectives and decide whether a service is ready for enterprise production.

@@ -1,0 +1,314 @@
+HTTP, REST APIs, JSON and Backend Fundamentals
+Week 2 · Backend Engineering
+Today we begin the backend engineering phase of your 45-day AI Platform Engineer preparation.
+Until Day 7, you built Python applications that ran locally. From today, you'll learn how applications communicate over the internet and how to expose Python functionality through APIs.
+Why this matters: An AI Platform Engineer needs to build services that allow frontend applications, other backend services, and AI models to communicate reliably.
+Today's learning objectives
+1.	Understand client-server architecture.
+2.	Understand HTTP and HTTPS.
+3.	Learn REST API principles.
+4.	Understand HTTP methods and status codes.
+5.	Work with JSON data.
+6.	Test APIs using browser and Postman.
+7.	Design your first AI Model API.
+1. Understand client-server architecture
+Imagine you are using an AI application.
+You enter a question:
+"What is Generative AI?"
+The frontend sends your question to a backend server. The backend processes it and returns a response.
+ 
+There are three important components:
+Component	Responsibility
+Client	Sends requests
+Server	Processes requests
+Database	Stores and retrieves data
+Example:
+•	Frontend: React application.
+•	Backend: Python FastAPI.
+•	Database: PostgreSQL.
+•	AI provider: OpenAI API.
+Typical AI request flow:
+User
+  |
+  v
+React Frontend
+  |
+  | HTTP Request
+  v
+FastAPI Backend
+  |
+  v
+AI Model Service
+  |
+  v
+OpenAI API
+  |
+  v
+FastAPI Backend
+  |
+  | HTTP Response
+  v
+React Frontend
+  |
+  v
+User sees AI response
+
+2. What is HTTP?
+HTTP stands for Hypertext Transfer Protocol.
+It is a communication protocol used by clients and servers.
+For example:
+https://api.example.com/models
+Breakdown:
+Part	Meaning
+https	Protocol
+api.example.com	Server/domain
+/models	API endpoint
+HTTP request example:
+GET /models HTTP/1.1
+Host: api.example.com
+Accept: application/json
+
+JSON
+HTTP response example:
+HTTP/1.1 200 OK
+Content-Type: application/json
+{
+  "models": ["GPT", "Claude", "Gemini"]
+}
+HTTP vs HTTPS
+•	HTTP transfers data without transport encryption.
+•	HTTPS uses TLS to encrypt communication between client and server.
+For production APIs, use HTTPS.
+3. Learn REST APIs
+REST stands for Representational State Transfer.
+REST is an architectural style for designing network APIs.
+Imagine your AI platform manages different models.
+You might have these endpoints:
+Endpoint	Purpose
+/models	Get all models
+/models/gpt	Get GPT details
+/requests	Submit an AI request
+/usage	Get token usage
+/health	Check application health
+REST APIs commonly use HTTP methods to describe the operation.
+Important HTTP methods
+Method	Purpose	Example
+GET	Retrieve information	Get models
+POST	Create or submit data	Submit AI request
+PUT	Replace a resource	Update model configuration
+PATCH	Partially update	Update model price
+DELETE	Delete a resource	Delete a model
+Example:
+GET /models
+Returns model information.
+POST /requests
+Submits a new AI request.
+Understand GET vs POST
+GET:
+GET /models/gpt
+POST:
+POST /requests
+Request body:
+JSON
+{
+  "model": "gpt",
+  "prompt": "Explain AI Platform Engineering"
+}
+GET normally retrieves data, while POST submits data for processing or resource creation.
+
+
+4. Understand HTTP status codes
+Status codes tell the client what happened to its request.
+Code	Meaning	Example
+200	OK	Successful GET
+201	Created	Resource created
+204	No Content	Successful deletion
+400	Bad Request	Invalid request
+401	Unauthorized	Missing/invalid authentication
+403	Forbidden	Insufficient permissions
+404	Not Found	Model doesn't exist
+422	Unprocessable Content	Validation failed
+429	Too Many Requests	Rate limit exceeded
+500	Internal Server Error	Backend failure
+503	Service Unavailable	Service temporarily unavailable
+Interview tip: Remember the broad categories:
+•	2xx = Success.
+•	3xx = Redirection.
+•	4xx = Client-side error.
+•	5xx = Server-side error.
+5. Understand JSON
+JSON stands for JavaScript Object Notation.
+It is a common data format for communication between frontend and backend services.
+Example:
+{
+  "model": "gpt",
+  "provider": "OpenAI",
+  "tokens": 1500,
+  "estimated_cost": 0.003,
+  "status": "success"
+}
+Python can convert dictionaries to JSON and JSON to dictionaries.
+Python dictionary to JSON
+Create day8_json.py:
+import json
+
+ai_response = {
+    "model": "GPT",
+    "provider": "OpenAI",
+    "tokens": 1500,
+    "status": "success"
+}
+
+json_data = json.dumps(ai_response, indent=4)
+
+print(json_data)
+
+JSON to Python dictionary
+Create day8b_json.py:
+import json
+
+json_data = """
+{
+    "model": "GPT",
+    "tokens": 1500,
+    "status": "success"
+}
+"""
+
+python_data = json.loads(json_data)
+print(python_data["model"])
+print(python_data["tokens"])
+
+Expected output:
+GPT
+1500
+Important functions:
+Function	Purpose
+json.dumps()	Python object to JSON string
+json.loads()	JSON string to Python object
+json.dump()	Write JSON to file
+json.load()	Read JSON from file
+6. Practical exercise — Work with an API using Python
+Python provides a popular HTTP library called requests.
+Install it in your VS Code environment:
+pip install requests
+Create day8_api_client.py:
+import requests
+
+url = "https://jsonplaceholder.typicode.com/posts/1"
+
+try:
+    response = requests.get(url, timeout=10)
+
+    print("Status Code:", response.status_code)
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    print("Post Title:", data["title"])
+    print("Post Body:", data["body"])
+
+except requests.exceptions.Timeout:
+    print("Request timed out.")
+
+except requests.exceptions.HTTPError as error:
+    print("HTTP Error:", error)
+
+except requests.exceptions.RequestException as error:
+    print("API connection failed:", error)
+
+This uses a public test API, not an AI provider.
+Expected result:
+Status Code: 200
+Post Title: sunt aut facere ...
+Post Body: ...
+The exact response text comes from the API.
+What you learned:
+•	requests.get() sends an HTTP GET request.
+•	response.status_code returns the HTTP status.
+•	raise_for_status() raises an error for unsuccessful HTTP responses.
+•	response.json() converts JSON into a Python dictionary.
+7. Mini-project — AI Model API Design
+Today we'll design the API contract for your AI Model Management Platform.
+You will implement the actual API using FastAPI on Day 9.
+Proposed API architecture
+ 
+
+
+Create this project structure:
+AI_Platform_API/
+│
+├── main.py
+│
+├── api/
+│   └── endpoints.py
+│
+├── services/
+│   └── model_service.py
+│
+└── schemas/
+    └── request_schema.json
+For today, focus on understanding the endpoint design rather than implementing all these files.
+Endpoint design
+HTTP Method	Endpoint	Function
+GET	/health	Health check
+GET	/models	List AI models
+GET	/models/{model_id}	Get model details
+POST	/requests	Submit AI request
+GET	/usage	View token usage
+Design the POST request
+Endpoint:
+POST /requests
+Request JSON:
+{
+  "model": "gpt",
+  "prompt": "Explain Retrieval Augmented Generation",
+  "max_tokens": 500
+}
+
+Expected response:
+{
+  "request_id": "req_001",
+  "model": "gpt",
+  "status": "success",
+  "input_tokens": 120,
+  "output_tokens": 350,
+  "total_tokens": 470
+}
+These values are illustrative. The actual token counts would come from the model service.
+Think about why the backend needs to validate the model name and max_tokens before sending a request to an AI provider.
+8. Day 8 interview questions
+Q1. What is an API?
+An API is an interface that allows different software applications to communicate and exchange data.
+Q2. What is REST?
+REST is an architectural style for designing APIs around resources, HTTP methods, and standard communication conventions.
+Q3. What is the difference between PUT and PATCH?
+PUT generally replaces a resource, whereas PATCH updates selected fields.
+Q4. What is JSON?
+JSON is a lightweight text-based data interchange format commonly used for API requests and responses.
+Q5. What is the difference between HTTP and HTTPS?
+HTTPS uses TLS to encrypt communication, protecting data in transit.
+Q6. What is HTTP 429?
+It indicates that the client has sent too many requests within a given period, usually due to rate limiting.
+Q7. What is the difference between 401 and 403?
+401 means authentication is missing or invalid. 403 means the server understands the request but refuses access.
+Q8. What is a REST endpoint?
+An endpoint is a URL through which a client accesses a particular API resource or operation.
+9. Day 8 practical assessment
+Day 8 completion
+Explain client-server architecture.
+Understand HTTP and HTTPS.
+Understand GET, POST, PUT, PATCH and DELETE.
+Memorize common HTTP status codes.
+Convert Python dictionaries into JSON.
+Convert JSON into Python dictionaries.
+Run the public API GET request in VS Code.
+Design the five AI Platform API endpoints.
+10. Your Day 8 interview challenge
+Answer these three questions without referring to the lesson:
+1.	A frontend application sends a POST request to /requests. Explain what happens from the moment the request leaves the frontend until the backend returns a response.
+2.	If an AI provider returns HTTP 429, how should your backend handle it?
+3.	Why should we use JSON rather than sending Python dictionaries directly between frontend and backend?
+Send me your answers, and I'll evaluate them as an AI Platform Engineer interviewer.
+Tomorrow — Day 9: FastAPI installation, project structure, your first API, Swagger documentation, and running your backend locally in VS Code.

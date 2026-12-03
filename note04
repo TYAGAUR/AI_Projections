@@ -1,0 +1,74 @@
+Python modules, imports, and error handling
+Today you’ll learn to split code into reusable files and handle common errors—useful for keeping an AI platform organized and reliable.
+Study plan (3 hours): 45 min learning · 60 min coding · 60 min project work · 15 min interview practice.
+1. Import a built-in module
+Python modules contain reusable code. For example, random can select an item from a list.
+import random
+models = ["GPT", "Claude", "Gemini"]
+selected_model = random.choice(models)
+print(selected_model)
+You can also import a specific function:
+from random import choice
+models = ["GPT", "Claude", "Gemini"]
+print(choice(models))
+
+2. Create your own module
+In VS Code, create a folder named day3 with these two files:
+Day3/
+├── model_utils.py
+└── main.py
+In model_utils.py, add:
+def count_requests(model_requests):
+    counts = {}
+    for model in model_requests:
+        model = model.lower()
+        if model in counts:
+            counts[model] += 1
+        else:
+            counts[model] = 1
+    return counts
+def most_used_model(counts):
+    if not counts:
+        return None
+    return max(counts, key=counts.get)
+In main.py, add:
+from model_utils import count_requests, most_used_model
+requests = ["GPT", "Claude", "GPT", "Gemini", "gpt"]
+counts = count_requests(requests)
+most_used = most_used_model(counts)
+print("Counts:", counts)
+print("Most used:", most_used)
+Run main.py from VS Code. Expected output:
+Counts: {'gpt': 3, 'claude': 1, 'gemini': 1}
+Most used: gpt
+The key idea: main.py uses functions defined in model_utils.py instead of keeping everything in one file.
+3. Handle errors with try and except
+This code can fail if the input is not a number:
+tokens = int(input("Enter token count: "))
+print(tokens)
+Handle invalid input like this:
+try:
+    tokens = int(input("Enter token count: "))
+    print("Token count:", tokens)
+except ValueError:
+    print("Please enter a whole number.")
+try runs code that might fail. except handles the specified error so the program can respond clearly.
+4. Practice
+1.	Add a function to model_utils.py called calculate_total_requests(counts) that returns the sum of all request counts.
+2.	In main.py, print the total request count.
+3.	Add input handling that asks for a token count and rejects invalid input.
+4.	Try entering 250, then try hello. Observe the difference.
+5. Interview practice
+What is a Python module?
+A Python file containing code—such as functions or variables—that can be imported into another file.
+Why split code into modules?
+To organize responsibilities, reuse code, and make projects easier to test and maintain.
+What is an exception?
+An error that occurs while a program is running. try and except let you handle expected errors.
+Day 4 checklist
+•	Create both files and run main.py.
+•	Import your own functions successfully.
+•	Add the total-request function.
+•	Test valid and invalid token-count input.
+•	Save your work and commit it to GitHub.
+Next, paste your model_utils.py code and I’ll review it.

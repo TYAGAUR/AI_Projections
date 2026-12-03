@@ -1,0 +1,103 @@
+5. Important AI Platform Engineer interview questions
+Practice these aloud every week, and write down your own answers.
+Python and backend
+1.	How would you organize a Python application with multiple services and providers?
+2.	How does async I/O improve API throughput, and what does it not solve?
+3.	How would you handle connection pooling, transactions and database failures?
+4.	How would you test an API that depends on an external LLM provider?
+AI and RAG
+5. What happens between receiving a user prompt and returning an LLM response?
+6. How would you compare two models for quality, latency and cost?
+7. How would you debug a RAG application that returns incorrect answers?
+8. How would you evaluate retrieval quality separately from answer quality?
+AI platform and infrastructure
+9. Why build an AI gateway instead of allowing each application to call model providers directly?
+10. How would you implement model routing, quotas and rate limits?
+11. How do you prevent one tenant's prompts, documents or responses from leaking to another?
+12. How would you handle provider outages, retries and fallback models?
+13. How do Docker and Kubernetes fit into the deployment architecture?
+14. What would you monitor in a production AI platform?
+Architect-level system design
+15. Design a shared AI platform for 20 internal applications and multiple model providers.
+16. How would you support 1,000 concurrent requests while controlling token costs?
+17. How would you roll out a new model without breaking existing clients?
+18. What would you do if latency doubled or the provider started returning HTTP 429 errors?
+6. Recommended project folder structure
+Use a manageable structure rather than creating dozens of files before you understand them.
+ai-platform-gateway/
+├── app/
+│   ├── main.py
+│   ├── api/
+│   │   └── routes/
+│   │       ├── health.py
+│   │       ├── generate.py
+│   │       └── documents.py
+│   ├── core/
+│   │   ├── config.py
+│   │   ├── security.py
+│   │   └── logging.py
+│   ├── services/
+│   │   ├── llm_service.py
+│   │   ├── provider_router.py
+│   │   └── rag_service.py
+│   ├── db/
+│   │   ├── models.py
+│   │   └── session.py
+│   └── schemas/
+│       └── requests.py
+├── tests/
+│   ├── test_health.py
+│   ├── test_generate.py
+│   └── test_rag.py
+├── .github/
+│   └── workflows/
+│       └── tests.yml
+├── .env.example
+├── .gitignore
+├── Dockerfile
+├── requirements.txt
+└── README.md
+Create folders as you need them during the schedule. Start with main.py, config.py and health.py; add the remaining modules as you learn the relevant concepts.
+7. Resources to use
+Prefer a small set of official references instead of switching between multiple courses.
+Python logo Icons, Logos, Symbols – Free Download PNG, SVG
+Python
+Start with syntax, data structures, functions, classes and exceptions.
+Official Python tutorial
+FastAPI framework Logo PNG Vector (AI) Free Download
+FastAPI
+Build routes, validate requests, handle dependencies and test APIs.
+Official FastAPI tutorial
+Docker Logo Icon by Those Icons – download in PNG, SVG
+Docker
+Learn images, containers, ports, volumes and environment configuration.
+Docker getting started
+Download Kubernetes Icon Logo Vector Online | Logowik
+Kubernetes
+Focus on Deployments, Services, Pods, probes, configuration and scaling.
+Official Kubernetes tutorials
+File:OpenAI logo 2025 (symbol).svg - Wikimedia Commons
+LLM integration
+Learn API calls, structured output, embeddings, errors and usage tracking.
+OpenAI API documentation
+8. Start today: Day 1 practical assignment
+Don't start by watching hours of AI videos. Open VS Code and complete these exercises.
+Day 1 checklist
+0/7 completed
+Create an ai-platform-gateway project folder in VS Code.
+Create and activate a Python virtual environment.
+Write a calculator using functions and conditional statements.
+Write a function that counts each model name in a list of API requests.
+Write a program that calculates total token usage and average tokens per request.
+Explain each program aloud without reading your notes.
+Create a Git repository and commit your working code.
+Start Day 1 with step-by-step guidance
+One final principle: your goal is not to memorize 45 days of theory; it is to become someone who can write code, explain the architecture, troubleshoot failures and defend engineering decisions. That is what will make your Development Architect background valuable in AI Platform Engineer interviews.
+Day 1
+Your first session should focus on writing code, not watching tutorials.
+Create the project folder in VS Code, set up Python, and write these three programs:
+1.	A calculator using functions and conditional statements.
+2.	A word-frequency counter using a dictionary.
+3.	A function that calculates total and average token usage from a list of AI requests.
+Then explain each program aloud and commit your code to GitHub.
+The key is to become an engineer who can write code, explain architecture and troubleshoot failures. 

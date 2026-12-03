@@ -1,0 +1,444 @@
+Kubernetes Fundamentals for AI Platforms
+Week 4
+Infrastructure & DevOps
+3 hours
+Yesterday, you learned how to build Docker images and publish them automatically using GitHub Actions.
+Today, we will learn Kubernetes (K8s), which helps manage containerized applications at scale.
+For an AI Platform Engineer, Kubernetes is important because AI applications may need multiple API instances, autoscaling, load balancing, health checks and reliable deployment.
+By the end of Day 25, you will understand Kubernetes architecture and create deployment configurations for your AI Platform Gateway.
+2. Why do we need Kubernetes?
+Imagine your AI Platform Gateway is receiving requests from 10 users.
+One FastAPI container may be sufficient.
+But what happens when the application receives 10,000 requests?
+You may need:
+•	Multiple application instances.
+•	Load balancing.
+•	Automatic recovery when a container crashes.
+•	Scaling based on traffic.
+•	Rolling deployments without downtime.
+Docker helps package and run containers.
+Kubernetes helps manage those containers across a cluster of machines.
+ 
+Docker vs Kubernetes
+Docker	Kubernetes
+Builds container images	Manages containerized workloads
+Runs containers	Schedules workloads across nodes
+Provides container runtime tools	Provides orchestration
+Handles individual containers	Manages multiple application instances
+Supports image distribution	Supports scaling and recovery
+Interview answer: Docker packages an application into containers, while Kubernetes orchestrates containerized applications across a cluster.
+3. Understand Kubernetes architecture
+Kubernetes has two major architectural components:
+1.	Control Plane
+2.	Worker Nodes
+ 
+https://medium.com/%40salwan.mohamed/kubernetes-architecture-deep-dive-from-basics-to-advanced-concepts-part-2-3-baecceece974
+A. Control Plane
+The control plane manages the cluster.
+Component	Responsibility
+API Server	Entry point for Kubernetes API requests
+Scheduler	Selects a worker node for new Pods
+Controller Manager	Reconciles actual state with desired state
+etcd	Stores cluster configuration and state
+B. Worker Node
+Worker nodes execute your application workloads.
+Component	Responsibility
+Kubelet	Ensures Pods are running on the node
+Container Runtime	Runs containers
+Network Components	Enable networking and service communication
+Pods	Run your application containers
+Example
+Suppose you deploy your AI Platform Gateway with three replicas.
+Kubernetes Cluster
+│
+├── Control Plane
+│   ├── API Server
+│   ├── Scheduler
+│   ├── Controller Manager
+│   └── etcd
+│
+└── Worker Node
+    ├── Pod 1 → FastAPI
+    ├── Pod 2 → FastAPI
+    └── Pod 3 → FastAPI
+The three Pods represent three running instances of your application.
+
+
+4. Learn the five most important Kubernetes concepts
+Kubernetes Explained: A Complete Beginner's Guide (2026) | Xcademia
+1. Pod
+The smallest deployable unit in Kubernetes. It contains one or more closely related containers sharing network and storage resources.
+Kubernetes ReplicaSets and Deployments | Coding Shuttle
+2. Deployment
+Defines the desired number of application replicas and manages updates and replacement of Pods.
+Getting Started With Kubernetes: Networking | Pulumi Blog
+3. Service
+Provides a stable network endpoint for accessing a group of Pods.
+Kubernetes Resources Hierarchy Guide | by Alex Razkevich | Medium
+4. ConfigMap and Secret
+ConfigMaps hold non-sensitive configuration. Secrets hold sensitive configuration such as API keys and passwords.
+Manage scale-to-zero scenarios with Karpenter and Serverless | Containers
+5. Horizontal Pod Autoscaler (HPA)
+Adjusts the number of Pod replicas according to configured metrics, such as CPU utilization.
+5. Kubernetes architecture for your AI Platform Gateway
+Let's map your existing project into Kubernetes.
+                    USERS
+                      |
+                      v
+              Kubernetes Service
+                      |
+          +-----------+-----------+
+          |           |           |
+          v           v           v
+       Pod 1        Pod 2        Pod 3
+       FastAPI      FastAPI      FastAPI
+          |           |           |
+          +-----------+-----------+
+                      |
+              External Services
+                      |
+           +----------+----------+
+           |                     |
+           v                     v
+       PostgreSQL           OpenAI API
+           |
+           v
+       Persistent Data
+Your architecture will contain:
+•	Three FastAPI replicas.
+•	One Kubernetes Service to distribute requests.
+•	PostgreSQL as a separate database service.
+•	OpenAI API as an external provider.
+•	ChromaDB storage configured separately.
+Important: Do not run a separate PostgreSQL database inside every FastAPI Pod. All application replicas should connect to the same appropriately managed database. Similarly, don't assume local ChromaDB storage is shared across replicas. Production vector storage needs an appropriate shared or managed architecture.
+6. Prepare Kubernetes locally
+You can learn Kubernetes without immediately deploying to a cloud provider.
+For Windows 11, one convenient local option is Docker Desktop with Kubernetes enabled.
+Mark Galea – stay safe, keep hacking! - cloudmark
+Docker Desktop Kubernetes
+Local Kubernetes environment for learning
+Kubernetes setup documentation
+Other tools worth knowing:
+•	Minikube – runs a local Kubernetes cluster.
+•	kind – runs Kubernetes clusters using Docker containers.
+•	kubectl – communicates with Kubernetes clusters.
+For today's lesson, Docker Desktop Kubernetes is sufficient.
+Verify installation
+Open PowerShell:
+kubectl version --client
+Check cluster connection:
+kubectl cluster-info
+Check nodes:
+kubectl get nodes
+Expected output will look similar to:
+NAME             STATUS   ROLES
+docker-desktop   Ready    control-plane
+If Kubernetes is not enabled, open Docker Desktop → Settings → Kubernetes and follow the setup instructions for your installed version.
+If your computer cannot run Kubernetes locally, you can still complete the YAML exercises and validate the files without starting a cluster.
+7. Create your first Kubernetes deployment
+We will deploy the Docker image you created on Day 24.
+Your image:
+YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:latest
+Create a new folder in your project root:
+AIPlatformGateway/
+│
+└── kubernetes/
+    ├── deployment.yaml
+    ├── service.yaml
+    ├── configmap.yaml
+    └── secret.yaml
+File 1: kubernetes/deployment.yaml
+This file defines your FastAPI application deployment.
+</>YAML
+
+apiVersion: apps/v1
+
+kind: Deployment
+
+metadata:
+  name: ai-platform-gateway
+
+spec:
+  replicas: 3
+
+  selector:
+    matchLabels:
+      app: ai-platform-gateway
+
+  template:
+    metadata:
+      labels:
+        app: ai-platform-gateway
+
+    spec:
+      containers:
+        - name: ai-platform-api
+
+          image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:latest
+
+          imagePullPolicy: Always
+
+          ports:
+            - containerPort: 8000
+
+          envFrom:
+            - configMapRef:
+                name: ai-platform-config
+
+            - secretRef:
+                name: ai-platform-secrets
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+
+Replace the Docker Hub username.
+Understand the important properties:
+Property	Meaning
+replicas: 3	Desired number of Pods
+image	Docker image to run
+containerPort	Application listening port
+resources.requests	Minimum resource allocation requested
+resources.limits	Maximum CPU and memory allocation
+readinessProbe	Checks whether the Pod can receive traffic
+livenessProbe	Checks whether the container should be restarted
+For a real AI application, consider separate readiness and liveness endpoints. A database outage should not necessarily cause every API container to restart repeatedly.
+File 2: kubernetes/service.yaml
+This exposes your application within the Kubernetes cluster.
+</>YAML
+
+apiVersion: v1
+
+kind: Service
+
+metadata:
+  name: ai-platform-service
+
+spec:
+  type: NodePort
+
+  selector:
+    app: ai-platform-gateway
+
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000
+      nodePort: 30080
+
+Understand:
+•	port: 80 – Service port.
+•	targetPort: 8000 – FastAPI container port.
+•	nodePort: 30080 – Port exposed on cluster nodes.
+A NodePort is useful for a local learning cluster. Production applications generally use an Ingress controller or Gateway API with appropriate TLS and routing.
+File 3: kubernetes/configmap.yaml
+This contains non-sensitive configuration.
+</>YAML
+
+apiVersion: v1
+
+kind: ConfigMap
+
+metadata:
+  name: ai-platform-config
+
+data:
+  OPENAI_MODEL: "gpt-5.5"
+
+  OPENAI_EMBEDDING_MODEL: "text-embedding-3-small"
+
+  JWT_ALGORITHM: "HS256"
+
+  ACCESS_TOKEN_EXPIRE_MINUTES: "30"
+
+  RAG_MIN_SIMILARITY: "0.55"
+
+Use a model name actually available to your API account. The example value is not a guarantee of model availability.
+File 4: kubernetes/secret.yaml
+This file illustrates how Kubernetes Secrets work.
+Sensitive configuration
+Do not commit actual credentials in this file. Create the Secret directly in your local cluster using PowerShell:
+kubectl create secret generic ai-platform-secrets `
+  --from-literal=OPENAI_API_KEY='YOUR_OPENAI_API_KEY' `
+  --from-literal=JWT_SECRET_KEY='YOUR_LONG_RANDOM_SECRET'
+For production, use a managed secret store or external secret integration. Kubernetes Secret values are base64-encoded, not automatically encrypted simply because they are Secrets. Enable encryption at rest and tightly restrict RBAC access.
+You can therefore omit secret.yaml from the repository and create the Secret through a secure deployment process.
+8. Deploy your application
+Once your cluster is running, execute these commands from your project root.
+Step 1 – Apply ConfigMap
+kubectl apply -f kubernetes/configmap.yaml
+Step 2 – Create Secret
+Use the kubectl create secret command from section 7.
+Step 3 – Apply Deployment
+kubectl apply -f kubernetes/deployment.yaml
+Step 4 – Apply Service
+kubectl apply -f kubernetes/service.yaml
+Step 5 – Check Pods
+kubectl get pods
+Expected output when all three replicas are ready:
+NAME                                      READY   STATUS
+ai-platform-gateway-xxxxx                1/1     Running
+ai-platform-gateway-yyyyy                1/1     Running
+ai-platform-gateway-zzzzz                1/1     Running
+The actual Pod names will be generated by Kubernetes.
+Step 6 – Check Service
+kubectl get services
+Step 7 – Check deployment
+kubectl get deployments
+9. Test your Kubernetes application
+If your Docker Desktop cluster exposes the NodePort as expected, try:
+AI Platform Gateway – Swagger UI
+If that endpoint is not accessible in your local cluster, use port forwarding:
+kubectl port-forward service/ai-platform-service 8000:80
+Then open:
+Open API documentation
+You should see your FastAPI Swagger UI.
+10. Kubernetes scaling
+This is one of the most important capabilities for AI Platform Engineers.
+Suppose your application currently has three replicas.
+kubectl scale deployment ai-platform-gateway --replicas=5
+Check:
+kubectl get pods
+Kubernetes will try to reach five replicas.
+Scale down:
+kubectl scale deployment ai-platform-gateway --replicas=2
+Horizontal Pod Autoscaler
+Instead of manually changing replicas, you can configure an HPA.
+Create kubernetes/hpa.yaml:
+</>YAML
+apiVersion: autoscaling/v2
+
+kind: HorizontalPodAutoscaler
+
+metadata:
+  name: ai-platform-hpa
+
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ai-platform-gateway
+
+  minReplicas: 2
+
+  maxReplicas: 10
+
+  metrics:
+    - type: Resource
+
+      resource:
+        name: cpu
+
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+Apply:
+kubectl apply -f kubernetes/hpa.yaml
+Check:
+kubectl get hpa
+Note: HPA requires the Kubernetes metrics API, commonly provided by Metrics Server, and appropriate CPU requests. CPU utilization alone is not a good scaling signal for every AI workload. You may also scale using queue depth, request latency or concurrent requests through custom metrics.
+11. Production considerations for AI platforms
+Kubernetes does not automatically solve every AI application scaling problem.
+Consider these situations:
+Challenge	Possible solution
+High API traffic	More FastAPI replicas
+Slow LLM responses	Async processing and timeouts
+Too many concurrent LLM calls	Rate limits and concurrency controls
+Background document ingestion	Queue workers
+Large vector database	Managed or distributed vector database
+Database bottleneck	Connection pooling and managed PostgreSQL
+Expensive model usage	Token budgets and usage monitoring
+Pod crashes	Health checks and restart policies
+A particularly important interview point:
+Scaling FastAPI replicas does not automatically increase OpenAI API rate limits. You still need rate limiting, retry strategies, backpressure, concurrency management and usage budgets.
+12. Important Kubernetes commands
+Keep these commands handy.
+Command	Purpose
+kubectl get pods	List Pods
+kubectl get deployments	List deployments
+kubectl get services	List services
+kubectl describe pod NAME	Inspect Pod details
+kubectl logs POD_NAME	View application logs
+kubectl get nodes	List cluster nodes
+kubectl apply -f FILE	Apply configuration
+kubectl delete -f FILE	Delete resources
+kubectl scale deployment NAME --replicas=3	Change replicas
+To inspect a failing Pod:
+kubectl describe pod POD_NAME
+To view its logs:
+kubectl logs POD_NAME
+These are often the first two commands you will use when troubleshooting a Kubernetes deployment.
+13. Interview preparation
+Q1. What is Kubernetes?
+Kubernetes is an open-source container orchestration platform that automates deployment, scaling and management of containerized applications.
+Q2. What is a Pod?
+A Pod is the smallest deployable unit in Kubernetes. It contains one or more containers.
+Q3. What is a Deployment?
+A Deployment manages application replicas, updates and replacement of Pods to maintain the desired state.
+Q4. What is a Kubernetes Service?
+A Service provides a stable network endpoint to access a group of Pods.
+Q5. What is the difference between ConfigMap and Secret?
+ConfigMap stores non-sensitive configuration. Secret stores sensitive configuration, though additional security controls are required.
+Q6. What is HPA?
+Horizontal Pod Autoscaler automatically adjusts the number of Pods based on configured metrics.
+Q7. What happens when a Pod crashes?
+Kubernetes controllers attempt to restore the desired state by replacing failed Pods.
+Q8. What is the difference between readiness and liveness probes?
+•	Readiness determines whether a Pod should receive traffic.
+•	Liveness determines whether a container should be restarted.
+Q9. How would you scale an AI RAG application?
+I would scale the API layer independently from document ingestion workers, use a shared vector database and PostgreSQL, introduce asynchronous queues, monitor latency and token consumption, and configure autoscaling based on relevant workload metrics.
+14. Day 25 practical assignment
+Day 25 progress
+0/10
+Understand Control Plane and Worker Node architecture
+Verify kubectl installation
+Create kubernetes/deployment.yaml
+Create kubernetes/service.yaml
+Create kubernetes/configmap.yaml
+Create a Kubernetes Secret without committing credentials
+Understand readiness and liveness probes
+Create hpa.yaml
+Deploy locally or validate all YAML files
+Practice the Kubernetes interview questions
+15. Day 25 assessment
+Answer these without referring to the lesson:
+1.	Why do we need Kubernetes if Docker already exists?
+2.	Explain the Control Plane.
+3.	What is the difference between a Pod and a Deployment?
+4.	What is the purpose of a Service?
+5.	How does Kubernetes recover from a failed Pod?
+6.	What is HPA?
+7.	How would you deploy three FastAPI replicas?
+8.	Why should PostgreSQL not run independently inside every API replica?
+9.	How would you scale document ingestion separately from API traffic?
+10.	What could cause an AI application to remain slow even after scaling its Pods?
+Day 26 preview – Kubernetes Advanced Concepts
+Next, we will cover:
+•	Kubernetes Ingress and Gateway API.
+•	Persistent Volumes and Persistent Volume Claims.
+•	StatefulSets vs Deployments.
+•	Namespaces and RBAC.
+•	Resource limits and requests.
+•	Deploying a more complete AI Platform architecture.
+Today's main objective: Understand how Kubernetes manages your FastAPI containers, how to scale them and how to troubleshoot them. You do not need to master cluster administration in one day.

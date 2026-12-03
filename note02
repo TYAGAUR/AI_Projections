@@ -1,0 +1,56 @@
+Day 2 — Python data structures and word-frequency analysis
+Today you'll learn how to use Python lists, tuples, sets and dictionaries, then build a small program that analyzes AI platform request data.
+Today's goal: Understand when to use each data structure and write a working word-frequency counter independently.
+1. Learn the four main data structures
+Imagine an AI platform receiving requests from multiple applications. You need to store model names, track unique users, count requests and organize configuration data.
+Python gives you four useful data structures.
+List — ordered collection
+models = ["GPT", "Claude", "GPT"]
+Keeps order, allows duplicates, and can be modified.
+Tuple — ordered, fixed collection
+request = ("GPT", 120)
+Keeps order, allows duplicates, and cannot be modified after creation.
+Set — unique values
+users = {"u101", "u102", "u101"}print(users)
+Stores unique values. The duplicate user is removed.
+Dictionary — key-value pairs
+usage = {"GPT": 120, "Claude": 80}print(usage["GPT"])
+Stores values under keys. Useful for configuration, counters and structured records.
+A simple rule to remember:
+•	List: keep a sequence of requests.
+•	Tuple: represent a fixed pair of values.
+•	Set: find unique users or model names.
+•	Dictionary: count requests or look up information by key.
+2. Coding exercise — Word-frequency counter
+For Ex. Build an AI platform request counter
+Now apply the same dictionary concept to AI platform usage data.
+Suppose your application receives these requests:
+requests = ["GPT","Claude","GPT","Gemini","GPT","Claude"]
+4. Practice exercises
+Try these independently before checking the solutions.
+Exercise 1 — Remove duplicates
+Create a list of model names with duplicates. Use a set to remove duplicates and print the result.
+Hint		Convert the list into a set.
+Exercise 2 — Count requests
+Count how many times each model appears in the request list.
+Hint		Use a dictionary and a for loop.
+Exercise 3 — Find the most popular model
+Using your model_count dictionary, print the model with the highest request count.
+Hint		Use max() with the dictionary's get method.
+5. Interview practice
+Answer these questions aloud without looking at the explanations.
+What is the difference between a list and a tuple?
+A list is mutable, meaning its contents can be changed. A tuple is immutable after creation. Both preserve order and allow duplicates.
+Why would you use a set instead of a list?
+A set stores unique values and provides efficient membership checks. It is useful when you need to remove duplicates or track unique users.
+How does a dictionary work?
+A dictionary stores key-value pairs. It uses hashing to provide efficient key lookups and is useful for counters, configurations and structured data.
+What is the time complexity of dictionary lookup?
+Average-case lookup is O(1), although worst-case behavior can be O(n).
+6. Day 2 completion checklist		Day 2 progress
+I understand lists, tuples, sets and dictionaries.
+I can write the word-frequency counter without copying.
+I can count AI model requests using a dictionary.
+I can solve the three practice exercises.
+I can answer the four interview questions aloud.
+Your homework: Save your working Python file in your Day 2 project folder and commit it to GitHub. Make sure you can explain the dictionary counting logic without reading the code.

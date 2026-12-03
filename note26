@@ -1,0 +1,533 @@
+Advanced Kubernetes for AI Platforms
+Week 4
+Infrastructure & DevOps
+3 hours
+Yesterday, you learned Kubernetes Pods, Deployments, Services, ConfigMaps, Secrets and Horizontal Pod Autoscaling.
+Today, we will go deeper into the concepts used to run enterprise AI applications reliably.
+Today's objective: Extend your AI Platform Gateway architecture with external routing, persistent storage, namespaces, access control and resource management.
+By the end of this lesson, you will understand how to design a Kubernetes environment for a production-style AI platform.
+2. Ingress – Expose your AI API externally
+On Day 25, you used a Kubernetes Service to access your FastAPI application.
+But imagine you have multiple services:
+•	AI Platform Gateway
+•	Document Intelligence API
+•	RAG Search API
+•	User Authentication API
+•	Admin Dashboard
+You do not necessarily want to expose a separate external port for every service.
+This is where Ingress becomes useful.
+ 
+
+Understand Ingress
+Ingress manages external HTTP and HTTPS access to services inside a Kubernetes cluster.
+Example:
+Incoming URL	Destination
+api.example.com/requests	AI Gateway
+api.example.com/documents	Document API
+api.example.com/rag	RAG API
+admin.example.com	Admin Dashboard
+Ingress requires an Ingress Controller to implement its routing rules. Creating an Ingress resource alone does not provide an external endpoint.
+Create kubernetes/ingress.yaml
+</>YAML
+apiVersion: networking.k8s.io/v1
+
+kind: Ingress
+
+metadata:
+  name: ai-platform-ingress
+
+spec:
+  ingressClassName: nginx
+
+  rules:
+    - host: ai-platform.local
+
+      http:
+        paths:
+          - path: /
+
+            pathType: Prefix
+
+            backend:
+              service:
+                name: ai-platform-service
+
+                port:
+                  number: 80
+
+This routes requests for ai-platform.local to your ai-platform-service.
+For this to work, you need an installed Ingress Controller that recognizes the nginx IngressClass. The example uses the NGINX Ingress Controller; it is not installed automatically in every Kubernetes cluster.
+Interview point: Ingress is an API resource defining HTTP routing rules. The Ingress Controller implements those rules.
+Ingress vs Service
+Service	Ingress
+Provides stable access to Pods	Provides HTTP/HTTPS routing
+ClusterIP, NodePort, LoadBalancer	Host/path-based routing
+Can expose TCP/UDP services	Primarily HTTP/HTTPS
+Usually handles one service endpoint	Can route to multiple services
+What is Gateway API?
+The Kubernetes Gateway API is a newer, more expressive approach to managing network traffic.
+It provides resources such as:
+•	GatewayClass
+•	Gateway
+•	HTTPRoute
+It supports more advanced routing and separates infrastructure ownership from application routing configuration.
+For modern platform engineering roles, understand both Ingress and Gateway API.
+3. Persistent Volumes – Store data beyond Pod lifetimes
+This is particularly important for your RAG application.
+Remember your Day 18–20 implementation?
+You used ChromaDB with local persistent storage:
+</>Python
+chroma_client = chromadb.PersistentClient(
+    path="./chroma_db"
+)
+
+What happens if the Kubernetes Pod is deleted and recreated?
+If the ChromaDB files exist only in the container's writable filesystem, they can be lost.
+Kubernetes storage resources help solve this problem.
+ 
+Three important terms
+Term	Meaning
+PV	Persistent Volume – storage resource
+PVC	Persistent Volume Claim – request for storage
+StorageClass	Defines how storage is provisioned
+Think of it like this:
+•	PV = Storage space.
+•	PVC = Request for storage space.
+•	Pod = Application that uses the storage.
+Create kubernetes/pvc.yaml
+</>YAML
+
+apiVersion: v1
+
+kind: PersistentVolumeClaim
+
+metadata:
+  name: chroma-storage
+
+spec:
+  accessModes:
+    - ReadWriteOnce
+
+  resources:
+    requests:
+      storage: 5Gi
+
+This requests 5 GB of persistent storage.
+A StorageClass must be available for dynamic provisioning, or you must create a suitable PV manually.
+Mount storage in your Deployment
+Update the spec.template.spec section of your existing deployment.yaml.
+Add a volume mount to the container:
+</>YAML
+volumeMounts:
+  - name: chroma-data
+    mountPath: /app/chroma_db
+
+Then add the volume at the Pod specification level:
+</>YAML
+volumes:
+  - name: chroma-data
+    persistentVolumeClaim:
+      claimName: chroma-storage
+
+The relevant structure will look like this:
+</>YAML
+
+spec:
+  containers:
+    - name: ai-platform-api
+
+      image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:latest
+
+      ports:
+        - containerPort: 8000
+
+      volumeMounts:
+        - name: chroma-data
+          mountPath: /app/chroma_db
+
+  volumes:
+    - name: chroma-data
+      persistentVolumeClaim:
+        claimName: chroma-storage
+
+Important production warning: A single ReadWriteOnce claim is not a shared database for three independently scheduled API replicas. It may not even attach to all three Pods, depending on the storage provider and topology. For production RAG workloads, prefer a managed/shared vector database or a storage architecture explicitly designed for concurrent multi-replica access. Do not let multiple ChromaDB processes independently write to the same local database files.
+4. StatefulSets vs Deployments
+Kubernetes provides different workload controllers for different application requirements.
+Two important ones are Deployment and StatefulSet.
+ 
+Deployment
+Use a Deployment for applications where Pods are interchangeable.
+Examples:
+•	FastAPI application replicas.
+•	Stateless REST APIs.
+•	Frontend applications.
+•	Background workers that do not require stable identity.
+StatefulSet
+Use a StatefulSet when workloads need stable identities and persistent storage associations.
+Examples:
+•	Stateful database clusters.
+•	Distributed databases.
+•	Stateful messaging systems.
+•	Certain distributed storage systems.
+Feature	Deployment	StatefulSet
+Pod identity	Interchangeable	Stable identity
+Pod naming	Generated names	Ordered names
+Storage	Can use PVCs	Commonly uses per-Pod PVCs
+Scaling	Generally straightforward	Ordered scaling behavior
+Best suited for	Stateless applications	Stateful applications
+Example StatefulSet:
+Create kubernetes/statefulset.yaml:
+</>YAML
+
+apiVersion: apps/v1
+
+kind: StatefulSet
+
+metadata:
+  name: ai-platform-worker
+
+spec:
+  serviceName: ai-platform-worker
+
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: ai-platform-worker
+
+  template:
+    metadata:
+      labels:
+        app: ai-platform-worker
+
+    spec:
+      containers:
+        - name: worker
+
+          image: YOUR_DOCKERHUB_USERNAME/ai-platform-gateway:latest
+
+          command:
+            - python
+            - -c
+            - "import time; time.sleep(3600)"
+
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+  volumeClaimTemplates:
+    - metadata:
+        name: worker-storage
+
+      spec:
+        accessModes:
+          - ReadWriteOnce
+
+        resources:
+          requests:
+            storage: 2Gi
+
+This is an illustrative StatefulSet to demonstrate stable Pod identities and per-Pod storage claims. It is not a production worker implementation: the command simply keeps the container alive.
+Interview point: Use Deployments for stateless API services and StatefulSets when stable identity and storage association are required. StatefulSet does not automatically make an application database highly available.
+5. Namespaces – Organize your Kubernetes environment
+Imagine your AI Platform Gateway has three environments:
+•	Development
+•	Staging
+•	Production
+You should avoid mixing all resources in one namespace.
+Kubernetes namespaces logically separate resources inside a cluster.
+ 
+Create kubernetes/namespaces.yaml
+</>YAML
+
+apiVersion: v1
+
+kind: Namespace
+
+metadata:
+  name: ai-platform-dev
+
+---
+
+apiVersion: v1
+
+kind: Namespace
+
+metadata:
+  name: ai-platform-staging
+
+---
+
+apiVersion: v1
+
+kind: Namespace
+
+metadata:
+  name: ai-platform-prod
+
+Apply:
+kubectl apply -f kubernetes/namespaces.yaml
+Check:
+kubectl get namespaces
+Now deploy the development environment:
+kubectl apply -f kubernetes/deployment.yaml -n ai-platform-dev
+Check its Pods:
+kubectl get pods -n ai-platform-dev
+Notice that your Deployment, Service, ConfigMap and Secret should be created in the same namespace when they reference one another.
+Important: A namespace is a logical isolation boundary, not a complete security boundary. Use RBAC, NetworkPolicies, resource quotas and appropriate cluster-level controls as well.
+6. RBAC – Role-Based Access Control
+RBAC determines who can perform which operations in Kubernetes.
+Imagine your organization has:
+Team	Required permissions
+AI Developers	View and inspect Pods
+DevOps Engineers	Deploy and update applications
+Platform Administrators	Manage cluster resources
+Monitoring Team	View logs and metrics
+You should not give every developer full cluster-admin privileges.
+Important RBAC resources
+•	Role: Permissions within a namespace.
+•	RoleBinding: Connects a Role to a user, group or service account.
+•	ClusterRole: Permissions that can apply across a cluster.
+•	ClusterRoleBinding: Connects a ClusterRole at cluster scope.
+Create kubernetes/developer-rbac.yaml
+This example grants read-only access to Pods and Deployments in the development namespace.
+</>YAML
+
+apiVersion: rbac.authorization.k8s.io/v1
+
+kind: Role
+
+metadata:
+  name: ai-developer-readonly
+  namespace: ai-platform-dev
+
+rules:
+  - apiGroups:
+      - ""
+
+    resources:
+      - pods
+
+    verbs:
+      - get
+      - list
+      - watch
+
+  - apiGroups:
+      - apps
+
+    resources:
+      - deployments
+
+    verbs:
+      - get
+      - list
+      - watch
+
+---
+
+apiVersion: rbac.authorization.k8s.io/v1
+
+kind: RoleBinding
+
+metadata:
+  name: ai-developer-binding
+  namespace: ai-platform-dev
+
+subjects:
+  - kind: ServiceAccount
+    name: ai-developer
+    namespace: ai-platform-dev
+
+roleRef:
+  kind: Role
+  name: ai-developer-readonly
+  apiGroup: rbac.authorization.k8s.io
+
+
+Create the ServiceAccount:
+kubectl create serviceaccount ai-developer -n ai-platform-dev
+Apply the RBAC configuration:
+kubectl apply -f kubernetes/developer-rbac.yaml
+Verify the permission:
+kubectl auth can-i get pods --as=system:serviceaccount:ai-platform-dev:ai-developer -n ai-platform-dev
+Expected:
+yes
+Test whether the same account can delete Pods:
+kubectl auth can-i delete pods --as=system:serviceaccount:ai-platform-dev:ai-developer -n ai-platform-dev
+Expected:
+no
+This is the principle of least privilege: give each identity only the permissions it needs.
+7. Resource requests and limits
+This topic is particularly important for AI workloads.
+Your FastAPI application may consume CPU and memory while:
+•	Parsing large PDF documents.
+•	Generating embeddings.
+•	Processing document chunks.
+•	Running retrieval operations.
+•	Preparing LLM prompts.
+If Kubernetes does not have appropriate resource settings, a workload can affect other applications on the same node.
+Understand requests and limits
+Setting	Meaning
+CPU request	CPU allocation used for scheduling
+Memory request	Memory allocation used for scheduling
+CPU limit	Maximum CPU usage allowed
+Memory limit	Memory ceiling; exceeding it can trigger an OOM kill
+Example:
+</>YAML
+resources:
+  requests:
+    cpu: "250m"
+    memory: "256Mi"
+
+  limits:
+    cpu: "1000m"
+    memory: "1Gi"
+
+Interpretation:
+•	250m = 0.25 CPU core.
+•	1000m = 1 CPU core.
+•	256Mi = 256 mebibytes.
+•	1Gi = 1 gibibyte.
+AI workload example
+Suppose your platform has three services:
+Service	CPU request	Memory request
+FastAPI Gateway	250m	256Mi
+Document Worker	500m	512Mi
+Embedding Worker	500m	512Mi
+These are example starting points, not guaranteed production sizing. Measure actual CPU and memory consumption under realistic document sizes and traffic.
+What is OOMKilled?
+OOM means Out Of Memory.
+If a container exceeds its memory limit, the container may be terminated by the system.
+Check:
+kubectl get pods
+Inspect:
+kubectl describe pod POD_NAME
+Look for:
+Reason: OOMKilled
+Possible solutions include:
+•	Increase memory limits after measuring usage.
+•	Process documents in smaller batches.
+•	Avoid loading entire large files into memory.
+•	Stream large payloads.
+•	Control embedding batch sizes.
+•	Add backpressure to worker queues.
+8. Create a complete Kubernetes configuration structure
+Your project should now contain the following configuration files:
+AIPlatformGateway/
+│
+├── api/
+├── config/
+├── models/
+├── schemas/
+├── services/
+├── prompts/
+├── tests/
+│
+├── kubernetes/
+│   ├── namespaces.yaml
+│   ├── deployment.yaml
+│   ├── service.yaml
+│   ├── configmap.yaml
+│   ├── pvc.yaml
+│   ├── ingress.yaml
+│   ├── hpa.yaml
+│   ├── statefulset.yaml
+│   └── developer-rbac.yaml
+│
+├── main.py
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml
+└── .gitignore
+Not every file needs to be deployed together. For example, the StatefulSet above is a learning exercise, and the PVC example should not be attached to every API replica without considering the storage architecture.
+Apply configurations in a sensible order
+First create the namespace:
+kubectl apply -f kubernetes/namespaces.yaml
+Create the development ConfigMap:
+kubectl apply -f kubernetes/configmap.yaml -n ai-platform-dev
+Create the Secret in the same namespace:
+kubectl create secret generic ai-platform-secrets -n ai-platform-dev --from-literal=OPENAI_API_KEY='YOUR_OPENAI_API_KEY' --from-literal=JWT_SECRET_KEY='YOUR_LONG_RANDOM_SECRET'
+Deploy the application:
+kubectl apply -f kubernetes/deployment.yaml -n ai-platform-dev
+Create the Service:
+kubectl apply -f kubernetes/service.yaml -n ai-platform-dev
+Create RBAC:
+kubectl apply -f kubernetes/developer-rbac.yaml
+For the PVC, HPA and Ingress, apply their manifests only after verifying that your cluster has the required storage provisioner, metrics API and Ingress Controller.
+Also, remember that your API still needs a valid DATABASE_URL pointing to an accessible PostgreSQL instance. The ConfigMap and Secret above do not configure PostgreSQL.
+9. Important commands for Day 26
+Command	Purpose
+kubectl get namespaces	List namespaces
+kubectl get pods -n ai-platform-dev	List Pods in a namespace
+kubectl get ingress -A	List Ingress resources
+kubectl get pvc -A	List storage claims
+kubectl get pv	List persistent volumes
+kubectl get statefulsets -A	List StatefulSets
+kubectl get roles -A	List namespace Roles
+kubectl get rolebindings -A	List RoleBindings
+kubectl top pods	Inspect Pod resource usage, if metrics are available
+To delete only the development namespace and its namespaced resources:
+kubectl delete namespace ai-platform-dev
+Be careful: this deletes the resources in that namespace, including its Deployments, Services, Secrets and ConfigMaps. Persistent storage deletion behavior depends on the storage provisioner and reclaim policy.
+10. Interview preparation
+Q1. What is Kubernetes Ingress?
+Ingress defines rules for external HTTP and HTTPS traffic routing to Kubernetes Services. An Ingress Controller implements those rules.
+Q2. What is the difference between Ingress and Gateway API?
+Both manage traffic into Kubernetes. Gateway API provides a more expressive model with separate infrastructure and routing resources, including GatewayClass, Gateway and HTTPRoute.
+Q3. What is a Persistent Volume?
+A Persistent Volume represents storage available to a Kubernetes cluster independently of an individual Pod's lifecycle.
+Q4. What is a PVC?
+A Persistent Volume Claim is a request for storage made by a workload.
+Q5. When would you use StatefulSet instead of Deployment?
+When an application needs stable Pod identities, ordered deployment behavior or persistent storage associated with individual replicas.
+Q6. What is a namespace?
+A namespace logically organizes Kubernetes resources and provides a scope for many resource names and access controls.
+Q7. What is RBAC?
+Role-Based Access Control controls access to Kubernetes resources through roles and bindings.
+Q8. What happens when a container exceeds its memory limit?
+It can be terminated with an OOMKilled status.
+Q9. Why should we use resource requests?
+Requests help Kubernetes schedule Pods on nodes with sufficient available resources.
+Q10. How would you secure an enterprise AI platform on Kubernetes?
+I would use namespace separation, least-privilege RBAC, external secret management, NetworkPolicies, resource quotas, TLS, image scanning, workload identity and centralized audit logging.
+11. Day 26 practical assignment
+Day 26 progress
+0/10
+Understand Ingress and Gateway API
+Create ingress.yaml and understand the Ingress Controller requirement
+Create pvc.yaml for ChromaDB storage
+Understand StatefulSet vs Deployment
+Create namespaces.yaml for dev, staging and production
+Create developer-rbac.yaml
+Test RBAC permissions using kubectl auth can-i
+Configure CPU and memory requests and limits
+Understand OOMKilled troubleshooting
+Review the complete Kubernetes project structure
+12. Day 26 assessment
+Try answering without referring to the lesson.
+1.	What is the purpose of Kubernetes Ingress?
+2.	Why does an Ingress Controller matter?
+3.	Explain PV, PVC and StorageClass.
+4.	Why is a local ChromaDB database risky when multiple API replicas use it?
+5.	Explain Deployment vs StatefulSet.
+6.	What is the purpose of namespaces?
+7.	Explain Role and RoleBinding.
+8.	What is the difference between CPU request and CPU limit?
+9.	What does OOMKilled indicate?
+10.	How would you design secure access for developers in a production Kubernetes cluster?
+Day 27 preview – Kubernetes Deployment, Monitoring and Troubleshooting
+Tomorrow we will focus on operational readiness:
+•	Rolling updates and rollbacks.
+•	Deployment strategies.
+•	Kubernetes health checks.
+•	Logs and monitoring.
+•	Prometheus and Grafana fundamentals.
+•	Troubleshooting CrashLoopBackOff and ImagePullBackOff.
+•	Monitoring an AI API's latency, errors and resource consumption.
+Your Day 26 target: Understand how to expose, secure, store and manage AI application workloads in Kubernetes—not just how to start containers.

@@ -1,0 +1,180 @@
+Mock Interview: AI Platform Engineering
+Today is your first full mock interview in the final three-day interview practice. Treat it like a real interview: answer each question aloud before checking the guidance.
+
+Duration: 3 hours
+Goal: Practise explaining your project, core technical concepts, and design decisions clearly.
+1. Interview schedule
+Time	Round	Focus
+0:00–0:20	Introduction and project	Your background and AIPlatformGateway
+0:20–0:55	Python and FastAPI	Async, validation, APIs, error handling
+0:55–1:30	RAG and LLMs	Embeddings, retrieval, citations, evaluation
+1:30–2:10	System design	Multi-tenant AI platform
+2:10–2:40	Production engineering	Queues, reliability, monitoring, deployment
+2:40–3:00	Review	Identify weak areas and prepare follow-up exercises
+
+
+2. Round 1 — Introduction and project
+Question 1: Tell me about yourself and your current role.
+Answer framework:
+“I’m a Development Architect with experience in software development and architecture. I’m building deeper hands-on expertise in AI platform engineering, particularly Python, FastAPI, RAG systems, and the infrastructure needed to operate AI applications reliably.
+
+My current project, AIPlatformGateway, brings together API development, document processing, retrieval, model integration, and platform concerns such as authentication, background jobs, caching, deployment, and observability. I’m interested in AI Platform roles where I can work across application and infrastructure boundaries.”
+
+Adapt this to your actual experience. Avoid presenting planned or learning-stage features as completed production work.
+Question 2: Walk me through AIPlatformGateway.
+Explain it in this order:
+1. Problem: What does the platform enable?
+2. Users: Who uses it, and how are tenants represented?
+3. Architecture: What are the main components?
+4. Request flow: What happens when a user uploads a document and asks a question?
+5. Engineering choices: Why use a queue, vector database, cache, or relational database?
+6. Current status: What is implemented, tested, deployed, or still planned?
+Question 3: What would you improve next?
+Choose a real improvement. Examples include:
+- Add integration tests for tenant isolation.
+- Make document processing idempotent.
+- Add a durable job/outbox workflow.
+- Improve retrieval evaluation.
+- Add latency and cost metrics.
+- Replace local vector storage with a production-suitable shared service.
+Explain the problem, proposed change, trade-off, and how you would verify the result.
+
+3. Round 2 — Python and FastAPI
+Answer aloud, then compare your response with the key points.
+Question 4: What is the difference between synchronous and asynchronous code?
+A synchronous operation generally waits for its result before proceeding. Asynchronous code can yield control while waiting for non-blocking operations, allowing other work to proceed.
+
+In FastAPI, async def is useful with async-compatible I/O libraries. It does not make blocking code non-blocking automatically. Blocking database or network calls inside an async route can stall the event loop.
+Question 5: Why use Pydantic models?
+Pydantic models validate and parse request data, define expected structures, and help produce consistent API schemas. They do not replace authorization: a valid tenant ID or document ID in a request does not prove the caller has permission to access it.
+Question 6: How should an API handle errors?
+A strong answer mentions:
+- Appropriate HTTP status codes
+- Consistent, non-sensitive error responses
+- Logging with a correlation ID
+- No secrets or private document contents in logs
+- Distinguishing validation, authorization, dependency, and unexpected errors
+- Tests for both expected and unexpected failures
+Question 7: How would you test an authenticated endpoint?
+Test successful requests, invalid input, unauthenticated access, forbidden access, and tenant-boundary cases. Use dependency overrides for controlled test authentication and database sessions. Add integration tests for real dependencies where useful.
+
+4. Round 3 — RAG and LLM engineering
+Question 8: Explain the RAG pipeline.
+Document
+  → Extract text
+  → Chunk
+  → Embed
+  → Store vectors and metadata
+
+Question
+  → Authenticate and authorize
+  → Embed question
+  → Retrieve permitted chunks
+  → Build bounded context
+  → Generate answer
+  → Return answer with citations
+
+
+Explain that retrieval provides relevant evidence to the model; it does not guarantee correctness. The system needs evaluation and a way to handle insufficient evidence.
+Question 9: What is an embedding?
+An embedding is a numerical representation of content intended to capture useful semantic relationships. Similarity between embeddings can help retrieve passages related to a query. Embeddings are not a substitute for authorization, and similarity alone does not establish that a passage is correct.
+Question 10: How do you choose chunk size?
+There is no universally correct chunk size. Consider document structure, retrieval quality, context limits, overlap, and cost. Evaluate chunking choices on representative questions and measure whether the relevant source passages are retrieved.
+Question 11: How would you reduce hallucinations?
+- Retrieve relevant and authorized evidence.
+- Keep the context focused and bounded.
+- Instruct the model to distinguish evidence from uncertainty.
+- Return citations tied to actual retrieved passages.
+- Allow an “insufficient evidence” response.
+- Evaluate grounding and citation correctness using a representative test set.
+Question 12: What is prompt injection in RAG?
+A document or retrieved passage may contain instructions intended to manipulate the model. Treat retrieved text as untrusted content. It must not override system policy, grant permissions, or authorize tool actions. Enforce security in application code, not solely through prompt wording.
+
+5. Round 4 — System design
+Question 13: Design a multi-tenant document Q&A platform.
+Start by asking about scale, latency, availability, document access rules, retention, and data residency.
+
+Then sketch:
+Clients
+  │
+API Gateway / Load Balancer
+  │
+FastAPI replicas
+  ├── Authentication / authorization
+  ├── PostgreSQL: tenants, users, metadata, job state
+  ├── Redis: scoped cache / coordination
+  ├── Object storage: original files
+  └── Query pipeline
+        ├── Authorized retrieval
+        ├── Optional reranking
+        ├── Model routing
+        └── Answer with citations
+
+Upload → Object storage → Queue → Workers
+       → Extract → Chunk → Embed → Vector database
+
+
+Explain why the ingestion workers and API replicas scale independently, and how the platform prevents cross-tenant access in the database, vector retrieval, cache, object storage, and background jobs.
+Question 14: What happens if a worker crashes halfway through processing?
+A good design has explicit job states, bounded retries, and idempotent processing. Use stable document-version and chunk identifiers so retrying does not create duplicates. Have a way to identify and recover jobs stuck in intermediate states.
+Question 15: What does the transactional outbox pattern solve?
+It addresses the failure where the database transaction commits, but publishing the corresponding queue message fails—or the reverse. The application stores the business change and an outbox record in the same database transaction. A separate publisher sends the event and marks it as published. Consumers still need to handle duplicate delivery safely.
+Question 16: Why not use a local persistent Chroma directory for multiple production replicas?
+A local persistent directory is appropriate for learning or single-instance development, but independent replicas may not share consistent state or safely coordinate writes. Production needs a shared or managed vector service—or a deployment model explicitly designed for concurrent access, durability, and recovery.
+
+6. Round 5 — Production engineering
+Question 17: The LLM provider is timing out. What do you do?
+1. Check provider latency, error rates, and rate limits.
+2. Apply explicit timeouts and bounded retries for transient failures.
+3. Use backoff and a circuit breaker to prevent retry storms.
+4. Use a fallback provider only if policy, privacy, and quality requirements allow it.
+5. Return a controlled error when no safe fallback exists.
+6. Record the failure and fallback behavior in metrics.
+Do not blindly restart a streaming response after partial output has already reached the client.
+Question 18: How would you monitor the platform?
+Mention both infrastructure and AI metrics:
+- API latency percentiles and error rate
+- Queue depth and oldest-job age
+- Worker retries and failures
+- Database and vector-search latency
+- LLM latency, time to first token, and tokens per second
+- Retrieval relevance and citation validity
+- Token usage and cost by tenant
+Question 19: How would you control AI costs?
+Use tenant quotas, token budgets, model routing, bounded context, embedding reuse, appropriate caching, rate limits, and usage metering. Make sure cache entries are scoped by tenant and authorization context. Measure quality as well as cost when changing models.
+Question 20: How do you deploy safely?
+Describe tests and checks in CI, building a versioned container image, controlled configuration and secrets, database migrations, health checks, staged rollout, monitoring, and rollback. Mention that Base.metadata.create_all() is not a replacement for schema migrations.
+
+7. Round 6 — Short technical drill
+Give a concise answer—about 30–60 seconds—to each:
+1. Authentication vs authorization?
+2. What is idempotency?
+3. What is a dead-letter queue?
+4. What does a circuit breaker do?
+5. What are RTO and RPO?
+6. Why use a connection pool?
+7. What is the difference between a liveness and readiness check?
+8. Why should queue messages contain document references rather than whole files?
+9. What is the risk of logging prompts and retrieved documents?
+10. Why should tenant identity be resolved server-side?
+Answer quality check: Your response should include a definition, why it matters, and one practical example.
+
+8. Score yourself
+Rate each from 1 (not confident) to 5 (confident and can explain trade-offs).
+Skill	Score
+Project walkthrough	/5
+Python and FastAPI	/5
+RAG and LLM concepts	/5
+System design	/5
+Tenant isolation and security	/5
+Queues and reliability	/5
+Deployment and observability	/5
+
+For every score below 4, write one concrete follow-up exercise. For example: “Add a test proving a Tenant A user cannot retrieve Tenant B’s document.”
+Day 43 assignment
+- [ ] Deliver a 3–5 minute project walkthrough without reading.
+- [ ] Draw the ingestion and query flows from memory.
+- [ ] Answer Questions 13–16 aloud.
+- [ ] Identify your three weakest areas.
+- [ ] Complete one small hands-on exercise for your weakest area.
+Day 44: A deeper mock interview focused on system design, production scenarios, and defending architectural trade-offs.

@@ -1,0 +1,397 @@
+System Design Capstone: Design an Enterprise AI Platform End to End
+Today’s goal is to bring together the system-design concepts from Days 36–41 and practise explaining a complete AI platform in an interview.
+Capstone scenario: Design AIPlatformGateway, a multi-tenant enterprise platform that lets customers upload documents, ask questions about them, and receive grounded answers from an LLM.
+1. Your 3-hour schedule
+Time	Activity
+0:00–0:25	Define requirements, assumptions, and SLOs
+0:25–0:55	Draw and explain the end-to-end architecture
+0:55–1:25	Design ingestion and RAG query flows
+1:25–1:55	Cover tenant isolation, security, and data governance
+1:55–2:25	Cover scaling, reliability, observability, and cost
+2:25–2:50	Write your interview-ready design summary
+2:50–3:00	Knowledge check
+________________________________________
+2. Define the problem before drawing architecture
+In an interview, do not begin by naming technologies. First establish what the platform must do and what constraints it must satisfy.
+Functional requirements
+1.	Users authenticate and belong to one or more tenants.
+2.	Users upload PDF, DOCX, and TXT documents.
+3.	The platform processes documents asynchronously.
+4.	Users ask questions about documents they are authorized to access.
+5.	Answers include source citations.
+6.	Administrators manage users, roles, quotas, and document access.
+7.	The platform records usage and audit events.
+Non-functional requirements
+•	Tenant data must remain isolated.
+•	API and worker services must scale independently.
+•	Temporary failures should not lose accepted jobs.
+•	Answers should meet agreed latency and quality targets.
+•	Sensitive data must be protected in storage, transit, logs, and caches.
+•	The platform must support monitoring, recovery, and controlled deployments.
+Illustrative assumptions
+Use these only as practice assumptions—not as measured requirements:
+•	100 enterprise tenants.
+•	10,000 registered users.
+•	1,000 concurrent users at peak.
+•	50,000 document uploads per day.
+•	Typical document size: 10 MB.
+•	Query target: P95 under 5 seconds, excluding unusually slow provider responses.
+•	Document processing may take seconds to minutes.
+In a real interview, ask the interviewer to confirm or adjust the scale, latency, availability, data residency, and compliance requirements.
+________________________________________
+3. High-level architecture
+                           CONTROL PLANE
+              ┌────────────────────────────────┐
+              │ Tenant / User / Role Management│
+              │ Model Configuration            │
+              │ Quotas / Billing / Policies    │
+              │ Admin and Audit APIs           │
+              └───────────────┬────────────────┘
+                              │
+                              ▼
+Clients ──► API Gateway / Load Balancer ──► FastAPI API
+                    │                         │
+                    │                         ├── PostgreSQL
+                    │                         ├── Redis
+                    │                         └── Object Storage
+                    │
+                    │
+                    ▼
+                 DATA PLANE
+       ┌────────────────────────────────────────────┐
+       │ Document Ingestion                         │
+       │ API → Object Storage → Queue → Workers     │
+       │                          │                 │
+       │                          ▼                 │
+       │              Extract → Chunk → Embed       │
+       │                          │                 │
+       │                          ▼                 │
+       │                     Vector DB              │
+       │                                            │
+       │ Query                                      │
+       │ API → AuthZ → Cache → Retrieve → Rerank    │
+       │                    → Model → Citations      │
+       └────────────────────────────────────────────┘
+Control plane vs data plane
+Control plane manages configuration and policy:
+•	Tenant and user management
+•	Roles and permissions
+•	Model aliases and routing policies
+•	Quotas and billing rules
+•	Security and audit configuration
+Data plane performs customer workloads:
+•	Uploads and document processing
+•	Retrieval and generation
+•	Embedding and model calls
+•	Usage metering
+This separation helps keep administrative changes distinct from high-volume AI requests.
+________________________________________
+4. Design the document-ingestion pipeline
+Document processing should not run entirely inside the upload HTTP request. Large files, extraction, and embedding can take too long and need retries.
+1. Client requests upload authorization
+2. API authenticates user and checks tenant permissions
+3. API creates document record: status = UPLOADING
+4. Client uploads file to object storage
+5. API verifies upload and records object reference
+6. API creates processing job and commits job/outbox record
+7. Publisher sends event to queue
+8. Worker claims job
+9. Worker extracts text
+10. Worker chunks text
+11. Worker creates embeddings in batches
+12. Worker writes vectors with tenant/document metadata
+13. Worker marks document READY
+Important design choices
+•	Store the original file in object storage, not directly in PostgreSQL.
+•	Store document metadata and processing state in PostgreSQL.
+•	Queue messages should contain identifiers and object references, not entire documents.
+•	Use bounded embedding batches and concurrency.
+•	Make each processing step idempotent so retries do not create duplicate records or vectors.
+•	Keep a document version or content hash to detect changed files.
+•	Use a transactional outbox, or another reliable publication mechanism, to avoid committing a job in the database but failing to publish its queue message.
+Example document state machine
+UPLOADING
+    │
+    ▼
+QUEUED ──► PROCESSING ──► READY
+                │
+                ├──► RETRY_PENDING
+                │         │
+                │         └──► PROCESSING
+                │
+                └──► FAILED
+Define retry limits and a dead-letter or failed-job review process. Do not retry permanent failures—such as an unsupported file type—indefinitely.
+________________________________________
+5. Design the RAG query pipeline
+Client question
+     │
+     ▼
+Authenticate user
+     │
+     ▼
+Resolve tenant and permissions
+     │
+     ▼
+Validate request and enforce quota
+     │
+     ▼
+Tenant-scoped cache lookup
+     │ cache miss
+     ▼
+Create query embedding
+     │
+     ▼
+Vector search with mandatory tenant/document filters
+     │
+     ▼
+Optional reranking
+     │
+     ▼
+Build bounded context
+     │
+     ▼
+Call selected LLM
+     │
+     ▼
+Validate response and citations
+     │
+     ▼
+Record usage / audit metadata
+     │
+     ▼
+Return answer and sources
+Retrieval and answer quality
+•	Retrieve only documents the user is authorized to access.
+•	Apply tenant and document-access filters inside the retrieval operation, not merely after results return.
+•	Use reranking when it improves relevance enough to justify latency and cost.
+•	Limit context size to avoid excessive tokens and irrelevant passages.
+•	Return “insufficient evidence” when retrieved context does not support an answer.
+•	Treat retrieved document text as untrusted input; it may contain prompt injection.
+Cache design
+A cache key must include enough information to prevent cross-tenant or stale-data leakage. Depending on the cache type, consider:
+•	Tenant and authorization scope
+•	Normalized query
+•	Document IDs and versions
+•	Model and prompt version
+•	Retrieval configuration
+Semantic similarity is not authorization. A semantically similar cached answer must never be returned merely because the question looks alike.
+________________________________________
+6. Data model and API contracts
+A reasonable starting data model:
+Entity	Purpose
+tenants	Customer organizations
+users	User accounts
+tenant_memberships	User-to-tenant relationship and role
+documents	Metadata, owner, status, version, object reference
+processing_jobs	Job state, attempts, errors, timestamps
+document_chunks	Optional relational metadata for chunks
+usage_ledger	Deduplicated token and request usage
+audit_events	Security-relevant activity
+Vectors may live in a dedicated vector database. Each vector should carry metadata such as tenant ID, document ID, document version, and chunk ID.
+Example API surface
+POST   /v1/documents/upload-intent
+POST   /v1/documents/{document_id}/complete
+GET    /v1/documents/{document_id}
+DELETE /v1/documents/{document_id}
+
+POST   /v1/queries
+GET    /v1/queries/{query_id}
+
+GET    /v1/usage
+GET    /v1/admin/audit-events
+The exact routes are illustrative. Define request and response schemas, authentication requirements, authorization rules, error codes, and idempotency behavior for each endpoint.
+Tenant identity must come from verified authentication and membership—not from a client-supplied tenant ID that the server trusts.
+________________________________________
+7. Reliability and failure handling
+Design for individual dependencies to fail.
+Failure	Expected behavior
+LLM provider timeout	Bounded retry for transient errors; optionally route to an approved fallback
+Vector database unavailable	Return a controlled error; do not silently answer without required retrieval
+Queue unavailable	Persist job/outbox state and retry publication
+Worker crashes	Job becomes retryable; another worker can claim it
+Redis unavailable	Fall back only if safe; protect the database and enforce quotas elsewhere if required
+PostgreSQL unavailable	Fail requests that require authoritative state; readiness should reflect dependency policy
+Object storage unavailable	Reject or defer upload completion; do not mark document ready
+Timeouts, retries, and circuit breakers
+•	Set explicit timeouts for database, vector, and model calls.
+•	Retry only transient errors, with bounded attempts and backoff.
+•	Avoid retry storms by adding jitter and circuit breakers.
+•	Do not blindly retry a partially streamed model response; the client may already have received part of it.
+•	Make retry behavior visible through metrics and logs.
+High availability and disaster recovery
+For each critical data store, specify:
+•	Backup frequency and retention
+•	Point-in-time recovery capability
+•	Replication strategy
+•	RPO: maximum acceptable data loss
+•	RTO: target time to restore service
+Example interview phrasing: “I would agree on RPO and RTO with the business, then choose the replication and backup strategy to meet those targets.” Do not invent an RPO/RTO without requirements.
+________________________________________
+8. Scaling strategy
+Scale components independently according to their bottlenecks.
+Component	Scaling approach
+FastAPI API	Multiple stateless replicas behind a load balancer
+Ingestion workers	Increase worker replicas based on queue depth and job age
+Embedding work	Batch requests and bound concurrency
+Vector DB	Partition or shard by a suitable strategy; enforce tenant filters
+PostgreSQL	Connection pooling, indexes, read replicas where appropriate
+Redis	Monitor memory, eviction, latency, and availability
+Model calls	Routing, quotas, concurrency limits, and provider capacity controls
+Key caution about local ChromaDB
+A local persistent ChromaDB directory is useful for learning and single-instance development. Do not treat a shared local directory as a production multi-replica vector database, especially with independent writers. For production, use a shared or managed vector service, or a deployment model designed for concurrent access and recovery.
+________________________________________
+9. Security and data governance
+Security should be built into every stage, not added only at the API boundary.
+Authentication and authorization
+•	Validate identity tokens.
+•	Resolve the user’s tenant membership and role server-side.
+•	Check document-level access before retrieval and deletion.
+•	Use least-privilege service credentials.
+•	Keep admin functions separate from ordinary user permissions.
+Prompt injection and tool safety
+•	Treat uploaded documents and retrieved text as untrusted.
+•	Do not allow document text to override system policy.
+•	Do not give the model unrestricted access to tools or credentials.
+•	Validate tool arguments against schemas and allowlists.
+•	Re-check authorization before executing a tool action.
+•	Require confirmation for high-impact actions when appropriate.
+Data lifecycle
+When a document is deleted, consider all copies:
+1.	Original object
+2.	Extracted text and temporary files
+3.	Chunks and vectors
+4.	Cached answers or retrieval results
+5.	Derived artifacts and backups, according to retention policy
+Audit logging
+Record useful metadata such as actor, tenant, action, resource, timestamp, outcome, and correlation ID.
+Do not log passwords, tokens, private documents, or sensitive prompts by default. Use a protected durable audit sink for production; ordinary application logs alone may not satisfy audit requirements.
+________________________________________
+10. Observability and SLOs
+Monitor both conventional service health and AI-specific behavior.
+Service metrics
+•	Request rate and error rate
+•	P50/P95/P99 latency
+•	Queue depth and oldest-job age
+•	Worker success and retry rates
+•	Database connection-pool utilization
+•	Cache hit rate
+•	Provider timeout and rate-limit rates
+AI metrics
+•	Time to first token (TTFT)
+•	Tokens per second
+•	Input/output tokens and cost
+•	Retrieval latency
+•	Retrieval relevance or evaluation scores
+•	Citation validity
+•	Answer-quality evaluation results
+•	Refusal and “insufficient evidence” rates
+Example SLOs to discuss
+These are illustrative targets, not established requirements:
+•	99.9% monthly availability for core API operations
+•	P95 query latency below 5 seconds for a defined request class
+•	95% of normal document jobs completed within an agreed processing window
+Define the measurement window, eligible traffic, exclusions, and alerting thresholds before claiming an SLO.
+________________________________________
+11. Cost controls
+AI platforms can incur significant variable costs from embeddings, generation, storage, and retries.
+Use:
+•	Tenant-level quotas and rate limits
+•	Token budgets per request
+•	Model routing based on task complexity
+•	Embedding reuse for unchanged document versions
+•	Cache policies with tenant and authorization scope
+•	Batch processing where appropriate
+•	Maximum document size and context limits
+•	Usage ledger entries with deduplication
+•	Alerts for abnormal usage or retry loops
+A cheaper model should not be selected solely on price; evaluate quality, latency, reliability, and task suitability.
+________________________________________
+12. Deployment architecture
+A production-oriented deployment could include:
+Internet
+   │
+Load Balancer / Ingress
+   │
+FastAPI API replicas
+   ├── PostgreSQL
+   ├── Redis
+   ├── Object Storage
+   ├── Vector Database
+   └── LLM Provider(s)
+
+Queue
+   │
+Worker replicas
+   └── Extraction / Chunking / Embedding / Indexing
+Use Docker for consistent packaging and a CI/CD pipeline for tests, security checks, image build, and deployment. Kubernetes may be appropriate when the operational complexity and scaling needs justify it.
+Include:
+•	Readiness and liveness probes with different purposes
+•	Resource requests and limits
+•	Autoscaling based on meaningful signals
+•	Secrets supplied through a secure mechanism
+•	Database migrations as a controlled deployment step
+•	Rollback strategy and deployment health checks
+Remember: Base.metadata.create_all() creates missing tables but does not migrate an existing schema. Use a migration tool such as Alembic for schema evolution.
+________________________________________
+13. Interview-ready design explanation
+Practise giving this answer in about 5–7 minutes:
+“I’d first clarify scale, latency, availability, data-isolation, and compliance requirements. I’d separate the control plane, which manages tenants, users, policies, quotas, and model configuration, from the data plane, which handles ingestion and queries.
+For ingestion, clients upload files to object storage through an authorized flow. The API records metadata and a durable processing job, then publishes it through a reliable queue mechanism. Workers extract, chunk, and embed documents asynchronously, writing vectors with tenant and document metadata. Processing is idempotent and has bounded retries.
+For queries, the API authenticates the user, resolves tenant membership, checks document permissions, and enforces quotas. It performs a tenant-scoped cache lookup, then retrieval with mandatory access filters, optional reranking, bounded context construction, and model generation. The response includes citations, and the system records usage and audit metadata.
+I’d scale API replicas and workers independently, use a production-grade shared vector store rather than sharing local Chroma files across replicas, and protect dependencies with timeouts, bounded retries, circuit breakers, and provider routing. I’d monitor service latency, errors, queue age, retrieval quality, citation validity, token usage, and cost.
+Finally, I’d define data-retention and deletion workflows, tenant isolation tests, backups, and business-approved RPO/RTO and SLOs. I’d validate the design against the actual workload rather than assuming one architecture fits every scale.”
+________________________________________
+14. Interview questions to practise
+Try answering these aloud before reading the prompts.
+1.	Why should document ingestion be asynchronous?
+2.	How would you prevent one tenant from retrieving another tenant’s documents?
+3.	What problem does a transactional outbox solve?
+4.	How do you make a worker retry safe?
+5.	What belongs in PostgreSQL versus object storage versus a vector database?
+6.	How would you prevent cache leakage between tenants?
+7.	What happens when the LLM provider is unavailable?
+8.	How would you handle a document that fails extraction?
+9.	How would you scale ingestion without increasing query latency?
+10.	What metrics would tell you the RAG system is slow?
+11.	How would you delete a document and all derived data?
+12.	How would you defend against prompt injection in retrieved content?
+13.	How would you estimate and control per-tenant AI cost?
+14.	When would you split a modular monolith into microservices?
+15.	What would you ask the interviewer before finalizing this design?
+________________________________________
+15. Capstone assignment
+Create a design document in your AIPlatformGateway project. You can write it in a manually created file such as:
+docs/system_design_capstone.md
+Include:
+•	Requirements and assumptions
+•	Architecture diagram
+•	Ingestion sequence
+•	Query/RAG sequence
+•	Core data entities
+•	API contracts
+•	Tenant-isolation approach
+•	Failure-handling table
+•	Scaling strategy
+•	Security and data-lifecycle plan
+•	Observability metrics and proposed SLOs
+•	Cost controls
+•	Deployment and recovery plan
+•	Trade-offs and open questions
+Then record a 5–7 minute verbal explanation as if you were in an interview. Focus on explaining why each major choice fits the requirements.
+Day 42 checklist
+•	I can clarify requirements before designing.
+•	I can explain control plane vs data plane.
+•	I can draw ingestion and query flows.
+•	I can explain tenant isolation at authentication, retrieval, cache, and storage layers.
+•	I can explain retries, idempotency, and the outbox pattern.
+•	I can identify the right role for PostgreSQL, object storage, Redis, queues, and vector databases.
+•	I can discuss SLOs, RPO/RTO, monitoring, and cost.
+•	I can explain the trade-offs instead of simply listing technologies.
+Knowledge check
+Reply with short answers to these five questions:
+1.	What is the main reason to process uploaded documents asynchronously?
+2.	Where must tenant authorization be enforced in the RAG flow?
+3.	What failure does the transactional outbox pattern address?
+4.	Why is a local persistent Chroma directory not a safe shared production vector store for multiple independent writer replicas?
+5.	Name three AI-specific metrics you would monitor.
+Day 43 preview: Final mock interview — AI Platform architecture, Python/FastAPI, RAG, infrastructure, security, and production troubleshooting.

@@ -1,0 +1,132 @@
+Python OOP: Classes, Objects, and Constructors
+Today you'll learn Object-Oriented Programming (OOP). This is important for building maintainable AI applications, FastAPI services, model clients, and reusable platform components.
+1. What is OOP?
+OOP stands for Object-Oriented Programming.
+It organizes code around classes and objects.
+Think of an AI model:
+•	Class = blueprint for an AI model.
+•	Object = a specific AI model created from that blueprint.
+•	Attributes = model information.
+•	Methods = actions the model can perform.
+2. Create your first class
+Create a file named day45_oop.py.
+class AIModel:
+    def __init__(self, name, provider, version):
+        self.name = name
+        self.provider = provider
+        self.version = version
+    def display_info(self):
+        print("Model Name:", self.name)
+        print("Provider:", self.provider)
+        print("Version:", self.version)
+# Create objects
+model1 = AIModel("GPT", "OpenAI", "Latest")
+model2 = AIModel("Claude", "Anthropic", "Latest")
+# Call methods
+model1.display_info()
+print("----------------")
+model2.display_info()
+Expected output:
+Model Name: GPT
+Provider: OpenAI
+Version: Latest
+----------------
+Model Name: Claude
+Provider: Anthropic
+Version: Latest
+Understand each concept
+Concept	Meaning
+class	Defines a blueprint
+AIModel	Class name
+__init__()	Constructor called when an object is created
+self	Refers to the current object
+name, provider	Attributes
+display_info()	Instance method
+model1, model2	Objects
+3. Add methods that perform calculations
+Let's create a token-cost calculator.
+Expected output:
+Total Tokens: 3000
+Total Cost: $ 0.01
+The prices here are illustrative, not actual provider pricing.
+4. Understand inheritance
+Inheritance allows one class to reuse the functionality of another class.
+Example: Different AI models can share a common parent class.
+class AIModel:
+    def __init__(self, name):
+        self.name = name
+    def run(self):
+        print(self.name, "is running")
+
+class OpenAIModel(AIModel):
+    def generate_response(self):
+        print("Generating response using OpenAI")
+class ClaudeModel(AIModel):
+    def generate_response(self):
+        print("Generating response using Claude")
+gpt = OpenAIModel("GPT")
+claude = ClaudeModel("Claude")
+gpt.run()
+gpt.generate_response()
+claude.run()
+claude.generate_response()
+Both child classes inherit the run() method from AIModel.
+5. Mini-project — AI Model Management System
+Create this folder structure:
+Day5_AI_Model_Manager/
+│
+├── main.py
+└── ai_model.py
+File 1: ai_model.py
+class AIModel:
+
+    def __init__(self, name, provider, cost_per_1000_tokens):
+        self.name = name
+        self.provider = provider
+        self.cost_per_1000_tokens = cost_per_1000_tokens
+    def calculate_cost(self, tokens):
+        return (tokens / 1000) * self.cost_per_1000_tokens
+    def display_info(self):
+        print("Model:", self.name)
+        print("Provider:", self.provider)
+        print("Cost per 1000 tokens:", self.cost_per_1000_tokens)
+File 2: main.py
+from ai_model import AIModel
+gpt = AIModel("GPT", "OpenAI", 0.002)
+claude = AIModel("Claude", "Anthropic", 0.003)
+gpt.display_info()
+tokens = 5000
+cost = gpt.calculate_cost(tokens)
+print("Tokens:", tokens)
+print("Estimated Cost: $", round(cost, 4))
+print("-------------------")
+claude.display_info()
+cost = claude.calculate_cost(tokens)
+print("Tokens:", tokens)
+print("Estimated Cost: $", round(cost, 4))
+Run main.py in VS Code.
+Expected output:
+Model: GPT
+Provider: OpenAI
+Cost per 1000 tokens: 0.002
+Tokens: 5000
+Estimated Cost: $ 0.01
+-------------------
+Model: Claude
+Provider: Anthropic
+Cost per 1000 tokens: 0.003
+Tokens: 5000
+Estimated Cost: $ 0.015
+6. Interview questions
+Q1. What is a class?
+A class is a blueprint used to create objects.
+Q2. What is an object?
+An object is an instance of a class.
+Q3. What is self?
+self refers to the current instance of a class and allows access to its attributes and methods.
+Q4. What is a constructor?
+__init__() initializes an object's attributes when an object is created.
+Q5. What is inheritance?
+Inheritance allows a child class to reuse and extend functionality from a parent class.
+Q6. Why use OOP in AI applications?
+It helps organize model clients, API services, database operations, configuration, and reusable business logic.
